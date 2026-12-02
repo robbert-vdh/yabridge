@@ -19,6 +19,9 @@
 #include <vestige/aeffectx.h>
 
 #include <asio/io_context.hpp>
+#include <map>
+#include <mutex>
+#include <string>
 #include <thread>
 
 #include "../../common/communication/vst2.h"
@@ -187,6 +190,10 @@ class Vst2PluginBridge : PluginBridge<Vst2Sockets<std::jthread>> {
      * `effGetChunk` event.
      */
     std::vector<uint8_t> chunk_data_;
+
+    std::mutex instance_names_mutex_;
+    std::map<std::thread::id, std::string> instance_names_;
+
     /**
      * The VST host will expect to be returned a pointer to a struct that stores
      * the dimensions of the editor window.

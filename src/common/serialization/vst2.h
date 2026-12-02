@@ -64,6 +64,15 @@ constexpr size_t max_midi_events = max_buffer_size;
  */
 constexpr size_t binary_buffer_size = 50 << 20;
 
+constexpr bool is_reaper_instance_name(int opcode,
+                                       int index,
+                                       native_intptr_t value) {
+    return opcode == effVendorSpecific && index == effGetEffectName &&
+           value == 0x50;
+}
+
+constexpr intptr_t reaper_instance_name_supported = 0xf00d;
+
 /**
  * Update an `AEffect` object, copying values from `updated_plugin` to `plugin`.
  * This will copy all flags and regular values, leaving all pointers in `plugin`

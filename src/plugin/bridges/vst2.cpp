@@ -213,16 +213,21 @@ class DispatchDataConverter : public DefaultDataConverter {
     DispatchDataConverter(std::optional<AudioShmBuffer>& process_buffers,
                           std::vector<uint8_t>& chunk_data,
                           AEffect& plugin,
-                          VstRect& editor_rectangle) noexcept
+                          VstRect& editor_rectangle,
+                          std::string* instance_name) noexcept
         : process_buffers_(process_buffers),
           chunk_(chunk_data),
           plugin_(plugin),
-          rect_(editor_rectangle) {}
+          rect_(editor_rectangle),
+          instance_name_(instance_name) {}
 
     Vst2Event::Payload read_data(const int opcode,
                                  const int index,
                                  const intptr_t value,
                                  const void* data) const override {
+        if (instance_name_) {
+            return WantsString{};
+        }
         // There are some events that need specific structs that we can't simply
         // serialize as a string because they might contain null bytes
         switch (opcode) {
@@ -376,6 +381,20 @@ class DispatchDataConverter : public DefaultDataConverter {
     void write_data(const int opcode,
                     void* data,
                     const Vst2EventResult& response) const override {
+        if (instance_name_) {
+            if (response.return_value == reaper_instance_name_supported) {
+                auto** out = static_cast<const char**>(data);
+                if (const auto* name =
+                        std::get_if<ChunkData>(&response.payload)) {
+                    instance_name_->assign(name->buffer.begin(),
+                                           name->buffer.end());
+                    *out = instance_name_->c_str();
+                } else {
+                    *out = nullptr;
+                }
+            }
+            return;
+        }
         switch (opcode) {
             case effOpen: {
                 // Update our `AEffect` object one last time for improperly
@@ -504,6 +523,7 @@ class DispatchDataConverter : public DefaultDataConverter {
     std::vector<uint8_t>& chunk_;
     AEffect& plugin_;
     VstRect& rect_;
+    std::string* instance_name_;
 };
 
 intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
@@ -529,8 +549,17 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
         return 0;
     }
 
+    std::string* instance_name = nullptr;
+    if (is_reaper_instance_name(opcode, index, value)) {
+        if (!data) {
+            return 0;
+        }
+        std::lock_guard lock(instance_names_mutex_);
+        instance_name = &instance_names_[std::this_thread::get_id()];
+    }
+
     DispatchDataConverter converter(process_buffers_, chunk_data_, plugin_,
-                                    editor_rectangle_);
+                                    editor_rectangle_, instance_name);
 
     switch (opcode) {
         case effClose: {
