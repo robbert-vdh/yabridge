@@ -51,6 +51,15 @@ using namespace std::literals::string_literals;
 constexpr size_t idle_timer_id = 1337;
 
 /**
+ * How often `Editor::check_size_mismatch()` reports a mismatch before giving
+ * up, and how long it waits in between. When the host keeps the window at
+ * another size, asking again won't change that, and the host can't close the
+ * editor while we're waiting for its response.
+ */
+constexpr int max_size_mismatch_reports = 10;
+constexpr std::chrono::milliseconds size_mismatch_report_interval(250);
+
+/**
  * The X11 event mask for the host window, which in most DAWs except for Ardour
  * and REAPER will be the same as `parent_window_`.
  */
@@ -454,8 +463,18 @@ std::optional<Size> Editor::check_size_mismatch() {
                    std::to_string(wrapper_window_size_.height);
         });
 
+        const auto now = std::chrono::steady_clock::now();
+        if (size_mismatch_reports_ >= max_size_mismatch_reports ||
+            now - last_size_mismatch_report_ < size_mismatch_report_interval) {
+            return std::nullopt;
+        }
+        last_size_mismatch_report_ = now;
+        size_mismatch_reports_++;
+
         return wrapper_window_size_;
     }
+
+    size_mismatch_reports_ = 0;
 
     return std::nullopt;
 }

@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <optional>
 
@@ -209,7 +210,8 @@ class Editor {
      * Returns the expected size if there's a mismatch, or nullopt if sizes
      * match. This is used as a workaround for VST3 plugins where rapid
      * resizing during mutual recursion can cause the X11 window to get stuck
-     * at an intermediate size.
+     * at an intermediate size. Mismatches are only reported a limited number of
+     * times until the sizes match again.
      */
     std::optional<Size> check_size_mismatch();
 
@@ -351,6 +353,13 @@ class Editor {
      * the wrapper window is already at the correct size.
      */
     Size wrapper_window_size_;
+
+    /**
+     * How often `check_size_mismatch()` reported a mismatch since the sizes
+     * last matched, and when it last did so.
+     */
+    int size_mismatch_reports_ = 0;
+    std::chrono::steady_clock::time_point last_size_mismatch_report_{};
 
     /**
      * Last received configurations for the host and parent windows.
