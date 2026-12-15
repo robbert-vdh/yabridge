@@ -16,15 +16,23 @@
 
 #pragma once
 
+#include <algorithm>
+#include <atomic>
+#include <functional>
 #include <future>
+#include <list>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <type_traits>
+#include <vector>
 
 #ifdef __WINE__
 #include "../wine-host/use-linux-asio.h"
 #endif
 #include <asio/dispatch.hpp>
 #include <asio/io_context.hpp>
+#include <asio/post.hpp>
 
 /**
  * A helper to allow mutually recursive calling sequences with remote function
@@ -88,6 +96,12 @@ class MutualRecursionHelper {
         {
             std::unique_lock lock(mutual_recursion_contexts_mutex_);
             mutual_recursion_contexts_.push_back(current_io_context);
+
+            // This thread won't get to functions that `handle_or_post()` queued
+            // elsewhere until `fn` returns, and `fn` may be waiting for them
+            for (const auto& task : pending_tasks_) {
+                asio::post(*current_io_context, task);
+            }
         }
 
         // Instead of directly stopping the IO context, we'll reset this work
@@ -174,7 +188,59 @@ class MutualRecursionHelper {
         return do_call_response.get();
     }
 
+    /**
+     * Run `fn` on the thread that calls `fork()`, regardless of whether it is
+     * currently doing so. `handle()` followed by posting the function to that
+     * thread's event loop leaves a gap: when the thread calls `fork()` right
+     * after the check, the posted function won't run until `fork()` returns.
+     * This blocks, so it must not be called from that same thread.
+     *
+     * @param fn The function to call.
+     * @param post Queues a function in the event loop of the thread that calls
+     *   `fork()`.
+     *
+     * @return The result of `fn`.
+     */
+    template <std::invocable F, typename P>
+    std::invoke_result_t<F> handle_or_post(F&& fn, P&& post) {
+        using Result = std::invoke_result_t<F>;
+
+        // The function may end up in more than one queue, the first one wins
+        auto do_call =
+            std::make_shared<std::packaged_task<Result()>>(std::forward<F>(fn));
+        auto claimed = std::make_shared<std::atomic_flag>();
+        std::future<Result> response = do_call->get_future();
+        const std::function<void()> task = [do_call, claimed]() {
+            if (!claimed->test_and_set()) {
+                (*do_call)();
+            }
+        };
+
+        std::unique_lock lock(mutual_recursion_contexts_mutex_);
+        const auto pending_task =
+            pending_tasks_.insert(pending_tasks_.end(), task);
+        if (mutual_recursion_contexts_.empty()) {
+            lock.unlock();
+            post(task);
+        } else {
+            asio::post(*mutual_recursion_contexts_.back(), task);
+            lock.unlock();
+        }
+
+        response.wait();
+        lock.lock();
+        pending_tasks_.erase(pending_task);
+        lock.unlock();
+
+        return response.get();
+    }
+
    private:
+    /**
+     * Functions passed to `handle_or_post()` that haven't returned yet.
+     */
+    std::list<std::function<void()>> pending_tasks_;
+
     /**
      * These IO contexts will let us call functions from the thread that's
      * currently calling `fork()` while we're waiting for the passed function to

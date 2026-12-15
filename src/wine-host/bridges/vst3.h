@@ -413,15 +413,19 @@ class Vst3Bridge : public HostBridge {
      */
     template <std::invocable F>
     std::invoke_result_t<F> do_mutual_recursion_on_gui_thread(F&& fn) {
+        // Waiting for this thread from this thread would never end
+        if (main_context_.is_gui_thread()) {
+            return fn();
+        }
+
         // If the above function is currently being called from some thread,
         // then we'll call `fn` from that same thread. Otherwise we'll just
-        // submit it to the main IO context.
-        if (const auto result =
-                mutual_recursion_.maybe_handle(std::forward<F>(fn))) {
-            return *result;
-        } else {
-            return main_context_.run_in_context(std::forward<F>(fn)).get();
-        }
+        // submit it to the main IO context. The GUI thread can call the above
+        // function at any moment, so this needs to cover both.
+        return mutual_recursion_.handle_or_post(
+            std::forward<F>(fn), [&](const std::function<void()>& task) {
+                main_context_.schedule_task(task);
+            });
     }
 
     /**

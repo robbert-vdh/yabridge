@@ -191,6 +191,20 @@ class Vst3PluginBridge : PluginBridge<Vst3Sockets<std::jthread>> {
     }
 
     /**
+     * Run `fn` on the host's GUI thread, either from a
+     * `send_mutually_recursive_message()` call that's in progress or starts
+     * while we're waiting, or from the event loop `post` queues it in.
+     *
+     * @see MutualRecursionHelper::handle_or_post
+     */
+    template <std::invocable F, typename P>
+    std::invoke_result_t<F> run_on_mutual_recursion_thread_or_post(F&& fn,
+                                                                   P&& post) {
+        return mutual_recursion_.handle_or_post(std::forward<F>(fn),
+                                                std::forward<P>(post));
+    }
+
+    /**
      * The logging facility used for this instance of yabridge. Wraps around
      * `PluginBridge::generic_logger`.
      */
