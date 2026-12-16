@@ -139,26 +139,22 @@ class Vst3PlugViewProxyImpl : public Vst3PlugViewProxy {
      */
     template <std::invocable F>
     std::invoke_result_t<F> run_gui_task(F&& fn) {
-        using Result = std::invoke_result_t<F>;
-
         // If `Vst3Bridge::send_mutually_recursive_message()` is currently being
         // called (because the host is calling one of `IPlugView`'s methods from
         // its GUI thread), then we'll call `fn` from that same thread.
         // Otherwise we'll schedule the task to be run from an event handler
         // registered to the host's run loop, if that exists. Finally if the
         // host does not support `IRunLoop`, then we'll just run `fn` directly.
+        if (run_loop_tasks_) {
+            return bridge_.run_on_mutual_recursion_thread_or_post(
+                std::forward<F>(fn), [&](const std::function<void()>& task) {
+                    run_loop_tasks_->schedule(task);
+                });
+        }
+
         if (const auto result =
                 bridge_.maybe_run_on_mutual_recursion_thread(fn)) {
             return *result;
-        }
-
-        if (run_loop_tasks_) {
-            std::packaged_task<Result()> do_call(std::forward<F>(fn));
-            std::future<Result> do_call_response = do_call.get_future();
-
-            run_loop_tasks_->schedule(std::move(do_call));
-
-            return do_call_response.get();
         } else {
             return fn();
         }
