@@ -391,6 +391,10 @@ class Vst2Sockets final : public Sockets {
         host_plugin_control_.close();
     }
 
+    int control_socket_native_handle() noexcept override {
+        return host_plugin_dispatch_.native_handle();
+    }
+
     // The naming convention for these sockets is `<from>_<to>_<event>`. For
     // instance the socket named `host_plugin_dispatch` forwards
     // `AEffect.dispatch()` calls from the native VST host to the Windows VST

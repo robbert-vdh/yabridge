@@ -44,6 +44,12 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   sides of the screen.
 - Similarly, popups should no longer spuriously appear in the wrong placeo n
   screen. This mostly affected _MeldaProduction_ plugin
+- The host no longer hangs indefinitely when the Wine plugin host crashes while
+  a plugin is loaded. Yabridge now keeps watching the plugin host process for as
+  long as the plugin is loaded, and it shows a desktop notification and closes
+  the connection when the process exits unexpectedly. Previously the host could
+  get stuck forever, for instance in **REAPER** when _Kontakt 7_ crashed while
+  opening its editor.
 
 ### Removed
 

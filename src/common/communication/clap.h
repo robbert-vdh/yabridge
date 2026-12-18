@@ -166,6 +166,10 @@ class ClapSockets final : public Sockets {
         }
     }
 
+    int control_socket_native_handle() noexcept override {
+        return host_plugin_main_thread_control_.native_handle();
+    }
+
     /**
      * Create and listen on a dedicated audio thread socket for host->plugin
      * audio thread messages, and connect to the corresponding socket for

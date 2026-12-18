@@ -16,6 +16,7 @@
 
 #include "utils.h"
 
+#include <sys/socket.h>
 #include <unistd.h>
 #include <sstream>
 
@@ -396,6 +397,18 @@ ghc::filesystem::path generate_group_endpoint(
     socket_name << ".sock";
 
     return get_temporary_directory() / socket_name.str();
+}
+
+std::optional<pid_t> get_socket_peer_pid(int socket_fd) noexcept {
+    ucred credentials{};
+    socklen_t credentials_size = sizeof(credentials);
+    if (getsockopt(socket_fd, SOL_SOCKET, SO_PEERCRED, &credentials,
+                   &credentials_size) != 0 ||
+        credentials.pid <= 0) {
+        return std::nullopt;
+    }
+
+    return credentials.pid;
 }
 
 Configuration load_config_for(const fs::path& yabridge_path) {

@@ -344,6 +344,15 @@ class Sockets {
     virtual void close() = 0;
 
     /**
+     * The native file descriptor of the main control socket, which is the
+     * first socket connected in `connect()`. The plugin side uses this to look
+     * up the PID of the Wine plugin host through `SO_PEERCRED` so it can
+     * detect when that process dies. This is only meaningful after `connect()`
+     * has returned.
+     */
+    virtual int control_socket_native_handle() noexcept = 0;
+
+    /**
      * The base directory for our socket endpoints. All `*_endpoint` variables
      * below are files within this directory.
      */
@@ -617,6 +626,13 @@ class AdHocSocketHandler {
             // use-after-free when this object is destroyed from another thread.
         }
     }
+
+    /**
+     * The native file descriptor for the primary socket. The plugin side uses
+     * this to find out which process is on the other end of the connection.
+     * This is only meaningful after `connect()` has returned.
+     */
+    int native_handle() noexcept { return socket_.native_handle(); }
 
    protected:
     /**

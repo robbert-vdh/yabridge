@@ -16,8 +16,10 @@
 
 #pragma once
 
+#include <condition_variable>
 #include <future>
 #include <iomanip>
+#include <mutex>
 
 #include <sys/resource.h>
 
@@ -362,6 +364,10 @@ class PluginBridge {
      * good idea just for this use case). Otherwise the plugin would be stuck
      * loading indefinitely when Wine is not configured correctly.
      *
+     * Once the sockets are connected, the watchdog keeps running for the rest
+     * of the plugin's lifetime, see `watch_connected_host()`. Classes using
+     * this must call `stop_host_watchdog()` at the start of their destructor.
+     *
      * TODO: Asynchronously connect our sockets so we can interrupt it, maybe
      */
     void connect_sockets_guarded() {
@@ -404,7 +410,24 @@ class PluginBridge {
         sockets_.connect();
 #ifndef WITH_WINEDBG
         host_watchdog_handler_.request_stop();
+        host_watchdog_handler_.join();
+
+        watch_connected_host();
 #endif
+    }
+
+    /**
+     * Stop the watchdog started by `connect_sockets_guarded()`. This must be
+     * called at the start of the destructor of classes using this, before the
+     * host process gets terminated. Otherwise a normal shutdown would be
+     * reported as a crash, and the watchdog would race with `terminate()`
+     * closing the sockets. Calling this more than once is fine.
+     */
+    void stop_host_watchdog() noexcept {
+        host_watchdog_handler_.request_stop();
+        if (host_watchdog_handler_.joinable()) {
+            host_watchdog_handler_.join();
+        }
     }
 
     /**
@@ -496,11 +519,85 @@ class PluginBridge {
 
    private:
     /**
+     * Keep watching the Wine plugin host after the sockets have been connected.
+     * If the host dies while the plugin is loaded, then nothing may close the
+     * other end of our sockets: a host whose main thread has exited can linger
+     * as a zombie while its other threads keep the sockets open. Any thread
+     * waiting for a response, like the DAW's GUI thread inside of
+     * `IEditController::createView()`, would then block forever. When we
+     * detect this we'll close the sockets ourselves, so those threads get the
+     * same `std::system_error` as when the host's sockets are closed normally.
+     *
+     * We can't use `plugin_host_->running()` here. For individually hosted
+     * plugins that checks the process we spawned, which is the Wine launcher
+     * (`start.exe /exec ...`), and that keeps running after the actual host
+     * process has died. Instead we look up the PID of the process on the other
+     * end of the control socket. For group hosts this is the group process.
+     */
+    void watch_connected_host() {
+        const std::optional<pid_t> host_pid =
+            get_socket_peer_pid(sockets_.control_socket_native_handle());
+        if (!host_pid) {
+            generic_logger_.log(
+                "WARNING: Could not determine the Wine plugin host's process "
+                "ID. A crash in the plugin host may cause the host to hang.");
+            return;
+        }
+
+        host_watchdog_handler_ = std::jthread([this, host_pid = *host_pid](
+                                                  std::stop_token st) {
+            using namespace std::literals::chrono_literals;
+
+            pthread_setname_np(pthread_self(), "watchdog");
+
+            std::unique_lock lock(host_watchdog_mutex_);
+            while (!st.stop_requested()) {
+                if (!pid_running(host_pid)) {
+                    generic_logger_.log(
+                        "The Wine plugin host process has exited unexpectedly "
+                        "while the plugin was still loaded. Check the output "
+                        "above for more information.");
+
+                    send_notification(
+                        "The Wine plugin host has crashed",
+                        "The plugin stopped working because its Wine plugin "
+                        "host process exited. Check yabridge's output for "
+                        "more information. You may need to rerun your DAW "
+                        "from a terminal to see the error.",
+                        info_.native_library_path_);
+
+                    // This unblocks any thread waiting on the plugin host,
+                    // just like when the host closes its sockets on exit
+                    sockets_.close();
+
+                    return;
+                }
+
+                // Unlike a plain sleep, this returns immediately when
+                // `stop_host_watchdog()` requests a stop, so unloading
+                // plugins doesn't get slower
+                host_watchdog_cv_.wait_for(lock, st, 250ms,
+                                           []() { return false; });
+            }
+        });
+    }
+
+    /**
+     * Used together with `host_watchdog_cv_` so the lifetime watchdog can wait
+     * between checks while still reacting to stop requests immediately. These
+     * are declared before `host_watchdog_handler_` so they outlive it.
+     */
+    std::mutex host_watchdog_mutex_;
+    std::condition_variable_any host_watchdog_cv_;
+
+    /**
      * A thread used during the initialisation process to terminate listening on
-     * the sockets if the Wine process cannot start for whatever reason. This
-     * has to be defined here instead of in the constructor we can't simply
-     * detach the thread as it has to check whether the VST host is still
-     * running.
+     * the sockets if the Wine process cannot start for whatever reason. After
+     * the sockets have been connected it's replaced by a thread that watches
+     * the connected Wine plugin host for the rest of the plugin's lifetime, see
+     * `watch_connected_host()`. This has to be defined here instead of in the
+     * constructor we can't simply detach the thread as it has to check whether
+     * the VST host is still running.
      */
     std::jthread host_watchdog_handler_;
 };
