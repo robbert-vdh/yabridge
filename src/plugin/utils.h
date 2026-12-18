@@ -233,6 +233,18 @@ ghc::filesystem::path generate_group_endpoint(
     const LibArchitecture architecture);
 
 /**
+ * Get the PID of the process on the other end of a connected Unix domain
+ * socket using `SO_PEERCRED`. The kernel records this when the connection is
+ * made, so for our sockets this is the actual Wine plugin host (or group host)
+ * process, and not the `wine`/`start.exe` launcher process we spawned.
+ *
+ * @param socket_fd The native handle of a connected socket.
+ *
+ * @return The peer's PID, or `std::nullopt` if it could not be determined.
+ */
+std::optional<pid_t> get_socket_peer_pid(int socket_fd) noexcept;
+
+/**
  * Load the configuration that belongs to a copy of or symlink to
  * `libyabridge-{clap,vst2,vst3}.so`. If no configuration file could be found
  * then this will return an empty configuration object with default settings.

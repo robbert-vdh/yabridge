@@ -97,6 +97,10 @@ class Vst3Sockets final : public Sockets {
         }
     }
 
+    int control_socket_native_handle() noexcept override {
+        return host_plugin_control_.native_handle();
+    }
+
     /**
      * Connect to the dedicated `IAudioProcessor` and `IComponent` handling
      * socket for a plugin object instance. This should be called on the plugin

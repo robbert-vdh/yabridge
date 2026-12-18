@@ -316,6 +316,10 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
 }
 
 ClapPluginBridge::~ClapPluginBridge() noexcept {
+    // This needs to happen first, or the watchdog would report this as a
+    // crash once the host process exits
+    stop_host_watchdog();
+
     try {
         // Drop all work make sure all sockets are closed
         plugin_host_->terminate();
