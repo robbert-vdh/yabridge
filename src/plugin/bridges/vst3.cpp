@@ -108,10 +108,9 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     // from within `IComponent::getState()`. Bitwig Studio's
                     // `restartComponent()` then never returns when it is
                     // called from this callback thread. If a mutually
-                    // recursive call is in progress we'll run the
-                    // function on the thread that made it, which is also where
-                    // the VST3 threading model wants this function to be
-                    // called from.
+                    // recursive call is in progress we'll run the function on
+                    // the thread that made it. That is the host's GUI thread
+                    // as long as the host makes those calls from there.
                     const auto do_call =
                         [&, &proxy_object = proxy_object]() -> tresult {
                         return proxy_object.component_handler_

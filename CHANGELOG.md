@@ -34,7 +34,8 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 - Fixed VST3 plugins freezing in **Bitwig Studio** when the plugin calls
   `IComponentHandler::restartComponent()` while Bitwig requests the plugin's
   state. This happened when switching between the A/B/C/D settings slots of
-  Brainworx plugins like **bx_boom V3** and **bx_glue**.
+  Brainworx plugins like **bx_boom V3** and **bx_glue**
+  ([#551](https://github.com/robbert-vdh/yabridge/pull/551)).
 - Fixed an issue where **REAPER** could crash with a `BadWindow` X11 error when
   quickly switching between plugin editors
   ([#531](https://github.com/robbert-vdh/yabridge/pull/531)) This was easy to
