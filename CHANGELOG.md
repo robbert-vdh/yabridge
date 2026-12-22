@@ -31,6 +31,11 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 - Fixed VST3 plugins potentially freezing in **Bitwig Studio** when interacting
   with parameters while the plugin's state was being saved
   ([#505](https://github.com/robbert-vdh/yabridge/pull/505)).
+- Fixed a race condition that could crash the host when it created a VST3 or
+  CLAP plugin instance while other instances of the same plugin were processing
+  audio. In **Bitwig Studio** this could happen when loading a project with many
+  instances of the same plugin, and it would take down every plugin in the same
+  plugin host process.
 - Fixed an issue where **REAPER** could crash with a `BadWindow` X11 error when
   quickly switching between plugin editors
   ([#531](https://github.com/robbert-vdh/yabridge/pull/531)) This was easy to
