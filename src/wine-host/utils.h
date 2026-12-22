@@ -18,7 +18,9 @@
 
 #include "use-linux-asio.h"
 
+#include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <future>
 #include <memory>
@@ -267,8 +269,10 @@ class MainContext {
     }
 
     /**
-     * Run one queued ARA document controller call. With `YABRIDGE_ARA_BURST_MS`
-     * set, keep running the calls that the host sends right after it (each one
+     * Run the queued ARA document controller calls. Everything already queued
+     * is drained first without dispatching window messages. After that, with
+     * the burst window enabled (the default, see `ara_burst_ms_` below), we
+     * keep running the calls that the host sends right after it (each one
      * within that many milliseconds of the previous one finishing) before
      * returning to the Win32 message loop. A Windows host makes such a
      * sequence (for instance `endEditing()`, `getPlaybackRegionHeadAndTailTime()`,
@@ -282,9 +286,28 @@ class MainContext {
      * returns to the message loop after one second at most.
      */
     void poll_ara_context() {
-        ara_call_starts_burst_ = true;
-        if (ara_context_.poll_one() == 0 || ara_burst_ms_ == 0 ||
-            !ara_call_starts_burst_) {
+        // Drain everything that's already queued before consulting the
+        // periodic flag below. A `notifyModelUpdates()` queued in the same
+        // 20 ms window as the start of a host sequence would otherwise end
+        // the burst before the rest of that sequence has run. Draining the
+        // queue also keeps back-to-back host calls adjacent without
+        // dispatching window messages in between, even when the burst window
+        // below is disabled.
+        // Reset before every poll_one() so that mark_ara_call_periodic() called
+        // from inside a drained call can set it to false. If every drained call
+        // was periodic the flag will be false after the loop; if any non-periodic
+        // call ran it will have been reset to true before that call and left true.
+        bool ran_any = false;
+        while (ara_call_starts_burst_.store(true, std::memory_order_relaxed),
+               ara_context_.poll_one() != 0) {
+            ran_any = true;
+        }
+        if (!ran_any || ara_burst_ms_ == 0) {
+            return;
+        }
+        if (!ara_call_starts_burst_.load(std::memory_order_relaxed)) {
+            // The drained calls were all periodic model updates, so there is
+            // no host sequence in flight worth waiting for
             return;
         }
         const auto deadline =
@@ -301,7 +324,9 @@ class MainContext {
      * (`notifyModelUpdates()`), so that `poll_ara_context()` does not wait for
      * a follow-up call after them.
      */
-    void mark_ara_call_periodic() { ara_call_starts_burst_ = false; }
+    void mark_ara_call_periodic() {
+        ara_call_starts_burst_.store(false, std::memory_order_relaxed);
+    }
 #endif
 
     /**
@@ -363,11 +388,39 @@ class MainContext {
     asio::io_context ara_context_;
     asio::executor_work_guard<asio::io_context::executor_type> ara_work_guard_{
         ara_context_.get_executor()};
-    bool ara_call_starts_burst_ = true;
+    // Only ever touched from the GUI thread, but atomic so that a future
+    // change that drains the ARA context from another thread stays safe
+    std::atomic<bool> ara_call_starts_burst_{true};
+    /**
+     * The burst window in milliseconds. Defaults to 50 so that host call
+     * sequences are kept together without opting in, 0 disables the burst, and
+     * explicit values are clamped to the one second burst deadline.
+     */
     const unsigned int ara_burst_ms_ = [] {
+        constexpr unsigned int default_burst_ms = 50;
         const char* value = std::getenv("YABRIDGE_ARA_BURST_MS");
-        return value ? static_cast<unsigned int>(std::strtoul(value, nullptr, 10))
-                     : 0u;
+        if (!value || !*value) {
+            return default_burst_ms;
+        }
+        char* end = nullptr;
+        const long parsed = std::strtol(value, &end, 10);
+        if (end == value || *end != '\0') {
+            std::fprintf(
+                stderr,
+                "yabridge: YABRIDGE_ARA_BURST_MS=%s is not a valid integer, "
+                "using the default of %u ms\n",
+                value, default_burst_ms);
+            return default_burst_ms;
+        }
+        if (parsed < 0 || parsed > 1000) {
+            std::fprintf(
+                stderr,
+                "yabridge: YABRIDGE_ARA_BURST_MS=%s is out of range "
+                "[0, 1000], clamping it to %lu\n",
+                value, parsed < 0 ? 0UL : 1000UL);
+            return parsed < 0 ? 0u : 1000u;
+        }
+        return static_cast<unsigned int>(parsed);
     }();
 #endif
     /**

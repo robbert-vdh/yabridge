@@ -130,6 +130,12 @@ void MainContext::run() {
 
     context_.run();
 #ifdef WITH_ARA
+    // Drain whatever ARA handlers are still queued before killing the only
+    // timer that runs them. A worker thread blocked on the future returned by
+    // `run_in_ara_context()` would otherwise never wake up during shutdown.
+    while (ara_context_.poll_one() != 0) {
+    }
+    ara_context_.stop();
     KillTimer(nullptr, ara_timer);
     ara_timer_context = nullptr;
 #endif
