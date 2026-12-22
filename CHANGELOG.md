@@ -36,6 +36,11 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   state. This happened when switching between the A/B/C/D settings slots of
   Brainworx plugins like **bx_boom V3** and **bx_glue**
   ([#551](https://github.com/robbert-vdh/yabridge/pull/551)).
+- VST3 plugins that call `IComponentHandler::restartComponent()` while the host
+  restores their state from `IEditController::setComponentState()` now do so on
+  the thread the host used for that call. Before this, **Bitwig Studio** could
+  record a new change after every undo, so undo did not get past the plugin
+  ([#551](https://github.com/robbert-vdh/yabridge/pull/551)).
 - Fixed an issue where **REAPER** could crash with a `BadWindow` X11 error when
   quickly switching between plugin editors
   ([#531](https://github.com/robbert-vdh/yabridge/pull/531)) This was easy to
