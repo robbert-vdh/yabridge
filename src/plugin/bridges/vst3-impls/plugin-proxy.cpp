@@ -21,6 +21,7 @@
 #ifdef WITH_ARA
 #include "../../../common/serialization/vst3/ara-document-controller.h"
 #include "ara-document-controller-proxy.h"
+#include "ara-main-factory-proxy.h"
 #endif
 #include "plug-view-proxy.h"
 
@@ -66,10 +67,11 @@ Vst3PluginProxyImpl::~Vst3PluginProxyImpl() noexcept {
     bridge_.send_message(
         Vst3PluginProxy::Destruct{.instance_id = instance_id()});
     bridge_.unregister_plugin_proxy(*this);
-#ifdef WITH_ARA
-    if (ara_factory_cache_)
-        ara_factory_cache_->unregister_factory();
-#endif
+
+    // NOTE: ara_factory_cache_ is only a copy of the bridge's persistent ARA
+    //       factory data used to look it up. It doesn't own the trampoline
+    //       slot; that is owned by the bridge-scoped PersistentFactory and
+    //       freed when the bridge is destroyed.
 }
 
 tresult PLUGIN_API
@@ -1387,7 +1389,12 @@ const ARA::ARAFactory* PLUGIN_API Vst3PluginProxyImpl::getFactory() {
     {
         std::lock_guard lock(ara_factory_cache_mutex_);
         if (ara_factory_cache_) {
-            return &ara_factory_c_struct_;
+            // Return the pointer into the bridge-scoped persistent factory.
+            // ara_factory_c_struct_ is a copy of that factory's ARAFactory,
+            // so its const char* pointers are stable for the bridge's lifetime.
+            return &YaMainFactoryImpl::get_persistent_factory(
+                        bridge_, YaAraFactory(*ara_factory_cache_))
+                        .ara_factory;
         }
     }
 
@@ -1405,20 +1412,17 @@ const ARA::ARAFactory* PLUGIN_API Vst3PluginProxyImpl::getFactory() {
     return std::visit(
         overload{
             [&](YaAraFactory&& factory) -> const ARA::ARAFactory* {
+                // Share the bridge-wide persistent factory with IMainFactory.
+                // Registering a separate trampoline per instance replaced the
+                // one in the ARAFactory the host got from
+                // IMainFactory::getFactory(), causing document creation to fail.
                 std::lock_guard lock(ara_factory_cache_mutex_);
-                ara_factory_cache_ = std::move(factory);
-                ara_factory_c_struct_ = ara_factory_cache_->to_ara_factory(
-                    [this](
-                        const ARA::ARADocumentControllerHostInstance*
-                            hostInstance,
-                        const ARA::ARADocumentProperties* properties,
-                        native_size_t ara_dc_id)
-                        -> const ARA::ARADocumentControllerInstance* {
-                        return create_ara_document_controller(hostInstance,
-                                                              properties,
-                                                              ara_dc_id);
-                    });
-                return &ara_factory_c_struct_;
+                ara_factory_cache_ = factory;
+                YaMainFactoryImpl::PersistentFactory& persistent =
+                    YaMainFactoryImpl::get_persistent_factory(
+                        bridge_, std::move(factory));
+                ara_factory_c_struct_ = persistent.ara_factory;
+                return &persistent.ara_factory;
             },
             [&](const UniversalTResult&) -> const ARA::ARAFactory* {
                 bridge_.logger_.log(
