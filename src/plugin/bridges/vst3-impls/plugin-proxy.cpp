@@ -612,8 +612,13 @@ Vst3PluginProxyImpl::notify(Steinberg::Vst::IMessage* message) {
 tresult PLUGIN_API
 Vst3PluginProxyImpl::setComponentState(Steinberg::IBStream* state) {
     if (state) {
-        return bridge_.send_message(YaEditController::SetComponentState{
-            .instance_id = instance_id(), .state = state});
+        // NOTE: Some plugins call `IComponentHandler::restartComponent()` from
+        //       within this function. Like in `setState()`, we'll use the
+        //       mutual recursion mechanism so the host receives that callback
+        //       on the thread that called this function.
+        return bridge_.send_mutually_recursive_message(
+            YaEditController::SetComponentState{.instance_id = instance_id(),
+                                                .state = state});
     } else {
         bridge_.logger_.log(
             "WARNING: Null pointer passed to "

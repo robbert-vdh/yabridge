@@ -103,8 +103,25 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     // of our caches whenever a plugin requests a restart
                     proxy_object.clear_caches();
 
-                    return proxy_object.component_handler_->restartComponent(
-                        request.flags);
+                    // A plugin may call this while the host is waiting for one
+                    // of its own calls into the plugin to return, for instance
+                    // from within `IComponent::getState()`. Bitwig Studio's
+                    // `restartComponent()` then never returns when it is
+                    // called from this callback thread. If a mutually
+                    // recursive call is in progress we'll run the function on
+                    // the thread that made it. That is the host's GUI thread
+                    // as long as the host makes those calls from there.
+                    const auto do_call =
+                        [&, &proxy_object = proxy_object]() -> tresult {
+                        return proxy_object.component_handler_
+                            ->restartComponent(request.flags);
+                    };
+                    if (const auto result =
+                            maybe_run_on_mutual_recursion_thread(do_call)) {
+                        return *result;
+                    }
+
+                    return do_call();
                 },
                 [&](const YaComponentHandler2::SetDirty& request)
                     -> YaComponentHandler2::SetDirty::Response {
