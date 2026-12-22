@@ -17,6 +17,8 @@
 #pragma once
 
 #include <future>
+#include <mutex>
+#include <shared_mutex>
 #include <variant>
 
 #include "../logging/vst3.h"
@@ -90,8 +92,13 @@ class Vst3Sockets final : public Sockets {
         host_plugin_control_.close();
         plugin_host_callback_.close();
 
-        // This map should be empty at this point, but who knows
-        std::lock_guard lock(audio_processor_sockets_mutex_);
+        // This map should be empty at this point, but who knows. Closing a
+        // socket waits for its receive loop to exit if it's running, and other
+        // threads may still need to look up a socket until then, so this cannot
+        // be an exclusive lock. No instances should be added or removed at this
+        // point, since a thread waiting for the exclusive lock could block
+        // those lookups.
+        std::shared_lock lock(audio_processor_sockets_mutex_);
         for (auto& [instance_id, socket] : audio_processor_sockets_) {
             socket.close();
         }
@@ -105,15 +112,17 @@ class Vst3Sockets final : public Sockets {
      * @param instance_id The object instance identifier of the socket.
      */
     void add_audio_processor_and_connect(size_t instance_id) {
-        std::lock_guard lock(audio_processor_sockets_mutex_);
-        audio_processor_sockets_.try_emplace(
-            instance_id, io_context_,
-            (base_dir_ / ("host_plugin_audio_processor_" +
-                          std::to_string(instance_id) + ".sock"))
-                .string(),
-            false);
+        {
+            std::lock_guard lock(audio_processor_sockets_mutex_);
+            audio_processor_sockets_.try_emplace(
+                instance_id, io_context_,
+                (base_dir_ / ("host_plugin_audio_processor_" +
+                              std::to_string(instance_id) + ".sock"))
+                    .string(),
+                false);
+        }
 
-        audio_processor_sockets_.at(instance_id).connect();
+        audio_processor_socket(instance_id).connect();
     }
 
     /**
@@ -149,12 +158,12 @@ class Vst3Sockets final : public Sockets {
         }
 
         socket_listening_latch.set_value();
-        audio_processor_sockets_.at(instance_id).connect();
+        audio_processor_socket(instance_id).connect();
 
         // This `true` indicates that we want to reuse our serialization and
         // receiving buffers for all calls. This slightly reduces the amount of
         // allocations in the audio processing loop.
-        audio_processor_sockets_.at(instance_id)
+        audio_processor_socket(instance_id)
             .template receive_messages<true>(std::nullopt,
                                              std::forward<F>(callback));
     }
@@ -171,15 +180,22 @@ class Vst3Sockets final : public Sockets {
      *   wasn't in the map.
      */
     bool remove_audio_processor(size_t instance_id) {
-        std::lock_guard lock(audio_processor_sockets_mutex_);
-        if (audio_processor_sockets_.contains(instance_id)) {
-            audio_processor_sockets_.at(instance_id).close();
-            audio_processor_sockets_.erase(instance_id);
-
-            return true;
-        } else {
-            return false;
+        {
+            std::shared_lock lock(audio_processor_sockets_mutex_);
+            if (!audio_processor_sockets_.contains(instance_id)) {
+                return false;
+            }
         }
+
+        // If the socket's receive loop is running, then this waits for it to
+        // exit. Other instances may be processing audio in the meantime, so we
+        // can't hold an exclusive lock here.
+        audio_processor_socket(instance_id).close();
+
+        std::lock_guard lock(audio_processor_sockets_mutex_);
+        audio_processor_sockets_.erase(instance_id);
+
+        return true;
     }
 
     /**
@@ -197,7 +213,7 @@ class Vst3Sockets final : public Sockets {
         const T& object,
         std::optional<std::pair<Vst3Logger&, bool>> logging) {
         typename T::Response response_object;
-        return audio_processor_sockets_.at(object.instance_id)
+        return audio_processor_socket(object.instance_id)
             .receive_into(object, response_object, logging,
                           audio_processor_buffer());
     }
@@ -211,7 +227,7 @@ class Vst3Sockets final : public Sockets {
         const MessageReference<T>& object_ref,
         std::optional<std::pair<Vst3Logger&, bool>> logging) {
         typename T::Response response_object;
-        return audio_processor_sockets_.at(object_ref.get().instance_id)
+        return audio_processor_socket(object_ref.get().instance_id)
             .receive_into(object_ref, response_object, logging,
                           audio_processor_buffer());
     }
@@ -228,7 +244,7 @@ class Vst3Sockets final : public Sockets {
         const MessageReference<T>& request_ref,
         typename T::Response& response_ref,
         std::optional<std::pair<Vst3Logger&, bool>> logging) {
-        return audio_processor_sockets_.at(request_ref.get().instance_id)
+        return audio_processor_socket(request_ref.get().instance_id)
             .receive_into(request_ref, response_ref, logging,
                           audio_processor_buffer());
     }
@@ -256,6 +272,23 @@ class Vst3Sockets final : public Sockets {
 
    private:
     /**
+     * Look up the dedicated audio processor socket for an instance. Plugin
+     * instances can be created and destroyed while other instances are
+     * processing audio, and inserting into the map may rehash it, so every
+     * lookup needs to hold the lock. The lock is only held during the lookup
+     * itself. The returned reference stays valid until the instance is removed,
+     * since rehashing does not move the map's elements.
+     *
+     * @throw std::out_of_range If there is no socket for this instance.
+     */
+    TypedMessageHandler<Thread, Vst3Logger, Vst3AudioProcessorRequest>&
+    audio_processor_socket(size_t instance_id) {
+        std::shared_lock lock(audio_processor_sockets_mutex_);
+
+        return audio_processor_sockets_.at(instance_id);
+    }
+
+    /**
      * Get the shared thread local serialization buffer for audio processors.
      * This is defined here so the buffer can be shared regardless of which `T`
      * is being sent.
@@ -278,5 +311,9 @@ class Vst3Sockets final : public Sockets {
         size_t,
         TypedMessageHandler<Thread, Vst3Logger, Vst3AudioProcessorRequest>>
         audio_processor_sockets_;
-    std::mutex audio_processor_sockets_mutex_;
+    /**
+     * Needs to be locked exclusively when adding or removing sockets, and
+     * shared for everything else. Use `audio_processor_socket()` for lookups.
+     */
+    std::shared_mutex audio_processor_sockets_mutex_;
 };

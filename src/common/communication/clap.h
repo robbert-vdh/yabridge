@@ -17,6 +17,8 @@
 #pragma once
 
 #include <future>
+#include <mutex>
+#include <shared_mutex>
 #include <variant>
 
 #include "../logging/clap.h"
@@ -159,8 +161,13 @@ class ClapSockets final : public Sockets {
         host_plugin_main_thread_control_.close();
         plugin_host_main_thread_callback_.close();
 
-        // This map should be empty at this point, but who knows
-        std::lock_guard lock(audio_thread_sockets_mutex_);
+        // This map should be empty at this point, but who knows. Closing a
+        // socket waits for its receive loop to exit if it's running, and other
+        // threads may still need to look up a socket until then, so this cannot
+        // be an exclusive lock. No instances should be added or removed at this
+        // point, since a thread waiting for the exclusive lock could block
+        // those lookups.
+        std::shared_lock lock(audio_thread_sockets_mutex_);
         for (auto& [instance_id, sockets] : audio_thread_sockets_) {
             sockets.close();
         }
@@ -203,12 +210,12 @@ class ClapSockets final : public Sockets {
         // We're blocking for a connection here, so the latch must be unlocked
         // before doing so
         socket_listening_latch.set_value();
-        audio_thread_sockets_.at(instance_id).connect();
+        audio_thread_socket_pair(instance_id).connect();
 
         // This `true` indicates that we want to reuse our serialization and
         // receiving buffers for all calls. This slightly reduces the amount of
         // allocations in the audio processing loop.
-        audio_thread_sockets_.at(instance_id)
+        audio_thread_socket_pair(instance_id)
             .control_.template receive_messages<true>(
                 std::nullopt, std::forward<F>(callback));
     }
@@ -249,13 +256,13 @@ class ClapSockets final : public Sockets {
         // already listening on the sockets. We'll connect here, and once the
         // connection has been made we unlock the latch to finalize the plugin
         // instance creation.
-        audio_thread_sockets_.at(instance_id).connect();
+        audio_thread_socket_pair(instance_id).connect();
         socket_listening_latch.set_value();
 
         // This `true` indicates that we want to reuse our serialization and
         // receiving buffers for all calls. This slightly reduces the amount of
         // allocations in the audio processing loop.
-        audio_thread_sockets_.at(instance_id)
+        audio_thread_socket_pair(instance_id)
             .callback_.template receive_messages<true>(
                 std::pair<ClapLogger&, bool>(logger, false),
                 std::forward<F>(callback));
@@ -272,15 +279,23 @@ class ClapSockets final : public Sockets {
      *   wasn't in the map.
      */
     bool remove_audio_thread(size_t instance_id) {
-        std::lock_guard lock(audio_thread_sockets_mutex_);
-        if (audio_thread_sockets_.contains(instance_id)) {
-            audio_thread_sockets_.at(instance_id).close();
-            audio_thread_sockets_.erase(instance_id);
-
-            return true;
-        } else {
-            return false;
+        {
+            std::shared_lock lock(audio_thread_sockets_mutex_);
+            if (!audio_thread_sockets_.contains(instance_id)) {
+                return false;
+            }
         }
+
+        // If the sockets' receive loops are running, then this waits for them
+        // to exit. Callbacks made from those loops and other instances that are
+        // processing audio still need to look up their sockets in the meantime,
+        // so we can't hold an exclusive lock here.
+        audio_thread_socket_pair(instance_id).close();
+
+        std::lock_guard lock(audio_thread_sockets_mutex_);
+        audio_thread_sockets_.erase(instance_id);
+
+        return true;
     }
 
     /**
@@ -298,7 +313,7 @@ class ClapSockets final : public Sockets {
         const T& object,
         std::optional<std::pair<ClapLogger&, bool>> logging) {
         typename T::Response response_object;
-        return audio_thread_sockets_.at(object.instance_id)
+        return audio_thread_socket_pair(object.instance_id)
             .control_.receive_into(object, response_object, logging,
                                    audio_thread_buffer());
     }
@@ -312,7 +327,7 @@ class ClapSockets final : public Sockets {
         const MessageReference<T>& object_ref,
         std::optional<std::pair<ClapLogger&, bool>> logging) {
         typename T::Response response_object;
-        return audio_thread_sockets_.at(object_ref.get().instance_id)
+        return audio_thread_socket_pair(object_ref.get().instance_id)
             .control_.receive_into(object_ref, response_object, logging,
                                    audio_thread_buffer());
     }
@@ -329,7 +344,7 @@ class ClapSockets final : public Sockets {
         const MessageReference<T>& request_ref,
         typename T::Response& response_ref,
         std::optional<std::pair<ClapLogger&, bool>> logging) {
-        return audio_thread_sockets_.at(request_ref.get().instance_id)
+        return audio_thread_socket_pair(request_ref.get().instance_id)
             .control_.receive_into(request_ref, response_ref, logging,
                                    audio_thread_buffer());
     }
@@ -349,7 +364,7 @@ class ClapSockets final : public Sockets {
         const T& object,
         std::optional<std::pair<ClapLogger&, bool>> logging) {
         typename T::Response response_object;
-        return audio_thread_sockets_.at(object.owner_instance_id)
+        return audio_thread_socket_pair(object.owner_instance_id)
             .callback_.receive_into(object, response_object, logging);
     }
 
@@ -374,6 +389,23 @@ class ClapSockets final : public Sockets {
 
    private:
     /**
+     * Look up the dedicated audio thread sockets for an instance. Plugin
+     * instances can be created and destroyed while other instances are
+     * processing audio, and inserting into the map may rehash it, so every
+     * lookup needs to hold the lock. The lock is only held during the lookup
+     * itself. The returned reference stays valid until the instance is removed,
+     * since rehashing does not move the map's elements.
+     *
+     * @throw std::out_of_range If there is no socket for this instance.
+     */
+    ClapAudioThreadSockets<Thread>& audio_thread_socket_pair(
+        size_t instance_id) {
+        std::shared_lock lock(audio_thread_sockets_mutex_);
+
+        return audio_thread_sockets_.at(instance_id);
+    }
+
+    /**
      * Get the shared thread local serialization buffer for audio threads. This
      * is defined here so the buffer can be shared regardless of which `T` is
      * being sent.
@@ -394,5 +426,9 @@ class ClapSockets final : public Sockets {
      */
     std::unordered_map<size_t, ClapAudioThreadSockets<Thread>>
         audio_thread_sockets_;
-    std::mutex audio_thread_sockets_mutex_;
+    /**
+     * Needs to be locked exclusively when adding or removing sockets, and
+     * shared for everything else. Use `audio_thread_socket_pair()` for lookups.
+     */
+    std::shared_mutex audio_thread_sockets_mutex_;
 };
