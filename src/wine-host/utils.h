@@ -18,6 +18,8 @@
 
 #include "use-linux-asio.h"
 
+#include <chrono>
+#include <cstdlib>
 #include <future>
 #include <memory>
 #include <optional>
@@ -25,6 +27,7 @@
 
 #include <windows.h>
 #include <asio/dispatch.hpp>
+#include <asio/executor_work_guard.hpp>
 #include <asio/io_context.hpp>
 #include <function2/function2.hpp>
 
@@ -253,6 +256,54 @@ class MainContext {
         return result;
     }
 
+#ifdef WITH_ARA
+    template <std::invocable F>
+    std::future<std::invoke_result_t<F>> run_in_ara_context(F&& fn) {
+        using Result = std::invoke_result_t<F>;
+        std::packaged_task<Result()> call_fn(std::forward<F>(fn));
+        std::future<Result> result = call_fn.get_future();
+        asio::dispatch(ara_context_, std::move(call_fn));
+        return result;
+    }
+
+    /**
+     * Run one queued ARA document controller call. With `YABRIDGE_ARA_BURST_MS`
+     * set, keep running the calls that the host sends right after it (each one
+     * within that many milliseconds of the previous one finishing) before
+     * returning to the Win32 message loop. A Windows host makes such a
+     * sequence (for instance `endEditing()`, `getPlaybackRegionHeadAndTailTime()`,
+     * `beginRestoringDocumentFromArchive()` and
+     * `endRestoringDocumentFromArchive()` when it loads a project) from its GUI
+     * thread without dispatching window messages in between, so the plugin's
+     * own posted messages and timers never run inside the sequence. Synchro
+     * Arts RePitch drops the restored note edits when one of its JUCE messages
+     * runs between those calls. `notifyModelUpdates()`, which hosts call
+     * periodically on their own, does not start such a burst, and a burst
+     * returns to the message loop after one second at most.
+     */
+    void poll_ara_context() {
+        ara_call_starts_burst_ = true;
+        if (ara_context_.poll_one() == 0 || ara_burst_ms_ == 0 ||
+            !ara_call_starts_burst_) {
+            return;
+        }
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (std::chrono::steady_clock::now() < deadline &&
+               ara_context_.run_one_for(
+                   std::chrono::milliseconds(ara_burst_ms_))) {
+            // the next call of the same host sequence ran; wait for another
+        }
+    }
+
+    /**
+     * Called from inside ARA calls that the host repeats on its own
+     * (`notifyModelUpdates()`), so that `poll_ara_context()` does not wait for
+     * a follow-up call after them.
+     */
+    void mark_ara_call_periodic() { ara_call_starts_burst_ = false; }
+#endif
+
     /**
      * Run a task within the IO context. The difference with `run_in_context()`
      * is that this version does not guarantee that it's going to be executed as
@@ -308,6 +359,17 @@ class MainContext {
     asio::io_context context_;
 
    private:
+#ifdef WITH_ARA
+    asio::io_context ara_context_;
+    asio::executor_work_guard<asio::io_context::executor_type> ara_work_guard_{
+        ara_context_.get_executor()};
+    bool ara_call_starts_burst_ = true;
+    const unsigned int ara_burst_ms_ = [] {
+        const char* value = std::getenv("YABRIDGE_ARA_BURST_MS");
+        return value ? static_cast<unsigned int>(std::strtoul(value, nullptr, 10))
+                     : 0u;
+    }();
+#endif
     /**
      * Start a timer to periodically check whether the host processes belong to
      * all active plugin bridges are still alive. We will shut down the plugin

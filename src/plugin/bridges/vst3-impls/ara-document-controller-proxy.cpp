@@ -264,7 +264,8 @@ void ARA_CALL AraDocumentControllerProxy::end_editing(
 void ARA_CALL AraDocumentControllerProxy::notify_model_updates(
     ARA::ARADocumentControllerRef r) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::NotifyModelUpdates{p->ara_dc_id_});
+    p->bridge_.send_mutually_recursive_message(
+        YaAra::NotifyModelUpdates{p->ara_dc_id_});
 }
 
 ARA::ARABool ARA_CALL
@@ -400,31 +401,54 @@ ARA::ARAAudioSourceRef ARA_CALL AraDocumentControllerProxy::create_audio_source(
     auto* p = self(r);
     uint64_t handle = p->next_audio_source_handle_.fetch_add(1);
     const int32_t channel_count = properties ? properties->channelCount : 0;
-    auto result = p->bridge_.send_message(YaAra::AddAudioSource{
-        p->ara_dc_id_, handle, to_ya(properties)});
-    return std::visit(
-        [&](auto&& v) -> ARA::ARAAudioSourceRef {
-            if constexpr (std::is_same_v<std::decay_t<decltype(v)>, uint64_t>) {
-                std::lock_guard lock(p->host_refs_mutex_);
-                p->audio_source_host_refs_[handle] = hostRef;
-                p->audio_source_channel_counts_[handle] = channel_count;
-                return reinterpret_cast<ARA::ARAAudioSourceRef>(v);
-            } else {
+    // The plug-in can request a reader before source creation returns.
+    {
+        std::lock_guard lock(p->host_refs_mutex_);
+        p->audio_source_host_refs_[handle] = hostRef;
+        p->audio_source_channel_counts_[handle] = channel_count;
+    }
+    auto erase_source = [&] {
+        std::lock_guard lock(p->host_refs_mutex_);
+        p->audio_source_host_refs_.erase(handle);
+        p->audio_source_channel_counts_.erase(handle);
+    };
+    try {
+        auto result = p->bridge_.send_message(YaAra::AddAudioSource{
+            p->ara_dc_id_, handle, to_ya(properties)});
+        return std::visit(
+            [&](auto&& v) -> ARA::ARAAudioSourceRef {
+                if constexpr (std::is_same_v<std::decay_t<decltype(v)>, uint64_t>) {
+                    if (v) {
+                        std::lock_guard lock(p->host_refs_mutex_);
+                        p->audio_source_handles_[v] = handle;
+                        return reinterpret_cast<ARA::ARAAudioSourceRef>(v);
+                    }
+                }
+                erase_source();
                 return nullptr;
-            }
-        },
-        result);
+            },
+            result);
+    } catch (...) {
+        erase_source();
+        throw;
+    }
 }
+
 
 void ARA_CALL AraDocumentControllerProxy::update_audio_source_properties(
     ARA::ARADocumentControllerRef r,
     ARA::ARAAudioSourceRef audioSourceRef,
     const ARA::ARAAudioSourceProperties* properties) {
     auto* p = self(r);
+    const uint64_t source_ref = reinterpret_cast<uint64_t>(audioSourceRef);
+    if (properties) {
+        std::lock_guard lock(p->host_refs_mutex_);
+        auto it = p->audio_source_handles_.find(source_ref);
+        if (it != p->audio_source_handles_.end())
+            p->audio_source_channel_counts_[it->second] = properties->channelCount;
+    }
     p->bridge_.send_message(YaAra::UpdateAudioSourceProperties{
-        p->ara_dc_id_,
-        reinterpret_cast<uint64_t>(audioSourceRef),
-        to_ya(properties)});
+        p->ara_dc_id_, source_ref, to_ya(properties)});
 }
 
 void ARA_CALL AraDocumentControllerProxy::update_audio_source_content(
@@ -467,12 +491,16 @@ void ARA_CALL AraDocumentControllerProxy::destroy_audio_source(
     ARA::ARADocumentControllerRef r,
     ARA::ARAAudioSourceRef audioSourceRef) {
     auto* p = self(r);
-    const uint64_t handle = reinterpret_cast<uint64_t>(audioSourceRef);
-    p->bridge_.send_message(YaAra::RemoveAudioSource{p->ara_dc_id_, handle});
+    const uint64_t source_ref = reinterpret_cast<uint64_t>(audioSourceRef);
+    p->bridge_.send_message(YaAra::RemoveAudioSource{p->ara_dc_id_, source_ref});
     {
         std::lock_guard lock(p->host_refs_mutex_);
-        p->audio_source_host_refs_.erase(handle);
-        p->audio_source_channel_counts_.erase(handle);
+        auto it = p->audio_source_handles_.find(source_ref);
+        if (it != p->audio_source_handles_.end()) {
+            p->audio_source_host_refs_.erase(it->second);
+            p->audio_source_channel_counts_.erase(it->second);
+            p->audio_source_handles_.erase(it);
+        }
     }
 }
 

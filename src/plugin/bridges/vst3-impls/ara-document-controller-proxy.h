@@ -61,6 +61,7 @@ class AraDocumentControllerProxy {
     // audio_source_host_refs_. Used to fill CreateAudioReader responses.
     std::unordered_map<uint64_t, int32_t>
         audio_source_channel_counts_;
+    std::unordered_map<uint64_t, uint64_t> audio_source_handles_;
     std::unordered_map<uint64_t, ARA::ARAAudioModificationHostRef>
         audio_modification_host_refs_;
     std::unordered_map<uint64_t, ARA::ARAPlaybackRegionHostRef>

@@ -19,7 +19,9 @@
 #include "ara-host-callback-proxies.h"
 #include "../../use-linux-asio.h"
 
+#include <algorithm>
 #include <cstring>
+#include <limits>
 
 #include <asio/post.hpp>
 
@@ -226,32 +228,39 @@ ARA::ARABool ARA_CALL AraHostInstanceProxy::read_audio_samples(
         if (cap_it != p->audio_reader_frame_capacity_map_.end())
             capacity = cap_it->second;
     }
-    if (!shm || !buffers)
-        return ARA::kARAFalse;
-    ARA::ARASampleCount clamped_count = count;
-    if (capacity > 0 &&
-        static_cast<uint32_t>(clamped_count) > capacity)
-        clamped_count = static_cast<ARA::ARASampleCount>(capacity);
-    const auto resp = p->bridge_.send_message(YaAra::ReadAudioSamples{
-        p->ara_dc_id_,
-        id,
-        static_cast<int64_t>(pos),
-        static_cast<int32_t>(clamped_count),
-        use64});
-    if (!resp.success)
+    if (!shm || !buffers || count <= 0 || capacity == 0)
         return ARA::kARAFalse;
     const size_t bytes_per_sample = use64 ? sizeof(double) : sizeof(float);
-    for (int32_t c = 0; c < ch; ++c) {
-        if (!buffers[static_cast<size_t>(c)])
-            continue;
-        const void* src =
-            use64
-                ? static_cast<const void*>(
-                      shm->input_channel_ptr<double>(0, static_cast<uint32_t>(c)))
-                : static_cast<const void*>(
-                      shm->input_channel_ptr<float>(0, static_cast<uint32_t>(c)));
-        std::memcpy(buffers[static_cast<size_t>(c)], src,
-                    static_cast<size_t>(clamped_count) * bytes_per_sample);
+    if (static_cast<uint64_t>(count) > std::numeric_limits<size_t>::max() / bytes_per_sample ||
+        pos > std::numeric_limits<ARA::ARASamplePosition>::max() - (count - 1))
+        return ARA::kARAFalse;
+    for (ARA::ARASampleCount offset = 0; offset < count;) {
+        const auto frames = static_cast<int32_t>(std::min(
+            count - offset, static_cast<ARA::ARASampleCount>(capacity)));
+        const auto resp = p->bridge_.send_message(YaAra::ReadAudioSamples{
+            p->ara_dc_id_, id, static_cast<int64_t>(pos + offset), frames, use64});
+        if (!resp.success) {
+            for (int32_t c = 0; c < ch; ++c) {
+                if (buffers[static_cast<size_t>(c)])
+                    std::memset(buffers[static_cast<size_t>(c)], 0,
+                                static_cast<size_t>(count) * bytes_per_sample);
+            }
+            return ARA::kARAFalse;
+        }
+        for (int32_t c = 0; c < ch; ++c) {
+            if (!buffers[static_cast<size_t>(c)])
+                continue;
+            const void* src =
+                use64
+                    ? static_cast<const void*>(
+                          shm->input_channel_ptr<double>(0, static_cast<uint32_t>(c)))
+                    : static_cast<const void*>(
+                          shm->input_channel_ptr<float>(0, static_cast<uint32_t>(c)));
+            auto* dst = static_cast<char*>(buffers[static_cast<size_t>(c)]) +
+                        static_cast<size_t>(offset) * bytes_per_sample;
+            std::memcpy(dst, src, static_cast<size_t>(frames) * bytes_per_sample);
+        }
+        offset += frames;
     }
     return ARA::kARATrue;
 }
@@ -570,7 +579,7 @@ void ARA_CALL AraHostInstanceProxy::destroy_content_reader(
 }
 
 // ---------------------------------------------------------------------------
-// Model update trampolines (async fire-and-forget)
+// Model update trampolines
 // ---------------------------------------------------------------------------
 
 void ARA_CALL AraHostInstanceProxy::notify_audio_source_analysis_progress(
@@ -579,13 +588,10 @@ void ARA_CALL AraHostInstanceProxy::notify_audio_source_analysis_progress(
     ARA::ARAAnalysisProgressState state,
     float value) {
     auto* p = proxy_from_model_update(h);
-    asio::post(p->bridge_.main_context_.context_,
-               [b = &p->bridge_,
-                msg = YaAra::HostCallback::NotifyAudioSourceAnalysisProgress{
-                    p->ara_dc_id_,
-                    reinterpret_cast<uint64_t>(source),
-                    static_cast<int32_t>(state),
-                    value}]() { b->send_message(msg); });
+    p->bridge_.send_mutually_recursive_message(
+        YaAra::HostCallback::NotifyAudioSourceAnalysisProgress{
+            p->ara_dc_id_, reinterpret_cast<uint64_t>(source),
+            static_cast<int32_t>(state), value});
 }
 
 void ARA_CALL AraHostInstanceProxy::notify_audio_source_content_changed(
@@ -594,13 +600,10 @@ void ARA_CALL AraHostInstanceProxy::notify_audio_source_content_changed(
     const ARA::ARAContentTimeRange* range,
     ARA::ARAContentUpdateFlags flags) {
     auto* p = proxy_from_model_update(h);
-    asio::post(p->bridge_.main_context_.context_,
-               [b = &p->bridge_,
-                msg = YaAra::HostCallback::NotifyAudioSourceContentChanged{
-                    p->ara_dc_id_,
-                    reinterpret_cast<uint64_t>(source),
-                    to_ya(range),
-                    static_cast<int32_t>(flags)}]() { b->send_message(msg); });
+    p->bridge_.send_mutually_recursive_message(
+        YaAra::HostCallback::NotifyAudioSourceContentChanged{
+            p->ara_dc_id_, reinterpret_cast<uint64_t>(source), to_ya(range),
+            static_cast<int32_t>(flags)});
 }
 
 void ARA_CALL AraHostInstanceProxy::notify_audio_modification_content_changed(
@@ -609,14 +612,10 @@ void ARA_CALL AraHostInstanceProxy::notify_audio_modification_content_changed(
     const ARA::ARAContentTimeRange* range,
     ARA::ARAContentUpdateFlags flags) {
     auto* p = proxy_from_model_update(h);
-    asio::post(
-        p->bridge_.main_context_.context_,
-        [b = &p->bridge_,
-         msg = YaAra::HostCallback::NotifyAudioModificationContentChanged{
-             p->ara_dc_id_,
-             reinterpret_cast<uint64_t>(mod),
-             to_ya(range),
-             static_cast<int32_t>(flags)}]() { b->send_message(msg); });
+    p->bridge_.send_mutually_recursive_message(
+        YaAra::HostCallback::NotifyAudioModificationContentChanged{
+            p->ara_dc_id_, reinterpret_cast<uint64_t>(mod), to_ya(range),
+            static_cast<int32_t>(flags)});
 }
 
 void ARA_CALL AraHostInstanceProxy::notify_playback_region_content_changed(
@@ -625,23 +624,17 @@ void ARA_CALL AraHostInstanceProxy::notify_playback_region_content_changed(
     const ARA::ARAContentTimeRange* range,
     ARA::ARAContentUpdateFlags flags) {
     auto* p = proxy_from_model_update(h);
-    asio::post(
-        p->bridge_.main_context_.context_,
-        [b = &p->bridge_,
-         msg = YaAra::HostCallback::NotifyPlaybackRegionContentChanged{
-             p->ara_dc_id_,
-             reinterpret_cast<uint64_t>(region),
-             to_ya(range),
-             static_cast<int32_t>(flags)}]() { b->send_message(msg); });
+    p->bridge_.send_mutually_recursive_message(
+        YaAra::HostCallback::NotifyPlaybackRegionContentChanged{
+            p->ara_dc_id_, reinterpret_cast<uint64_t>(region), to_ya(range),
+            static_cast<int32_t>(flags)});
 }
 
 void ARA_CALL AraHostInstanceProxy::notify_document_data_changed(
     ARA::ARAModelUpdateControllerHostRef h) {
     auto* p = proxy_from_model_update(h);
-    asio::post(p->bridge_.main_context_.context_,
-               [b = &p->bridge_,
-                msg = YaAra::HostCallback::NotifyDocumentDataChanged{
-                    p->ara_dc_id_}]() { b->send_message(msg); });
+    p->bridge_.send_mutually_recursive_message(
+        YaAra::HostCallback::NotifyDocumentDataChanged{p->ara_dc_id_});
 }
 
 // ---------------------------------------------------------------------------

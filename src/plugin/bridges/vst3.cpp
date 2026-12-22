@@ -68,6 +68,12 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                        ? it->second
                        : nullptr;
         };
+        const auto dispatch_model_update = [&](auto&& callback) -> Ack {
+            if (auto result = maybe_run_on_mutual_recursion_thread(callback))
+                return *result;
+            logger_.log("WARNING: ARA model update arrived outside notifyModelUpdates");
+            return callback();
+        };
 #endif
         sockets_.plugin_host_callback_.receive_messages(
             std::pair<Vst3Logger&, bool>(logger_, false),
@@ -898,141 +904,143 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                         request)
                     -> YaAra::HostCallback::NotifyAudioSourceAnalysisProgress::
                         Response {
-                    auto proxy = resolve_proxy(request.ara_dc_id);
-                    if (!proxy)
+                    return dispatch_model_update([&]() -> Ack {
+                        auto proxy = resolve_proxy(request.ara_dc_id);
+                        if (!proxy || !proxy->host_instance_ ||
+                            !proxy->host_instance_->modelUpdateControllerInterface)
+                            return Ack{};
+                        ARA::ARAAudioSourceHostRef source{};
+                        {
+                            std::lock_guard lock(proxy->host_refs_mutex_);
+                            auto it = proxy->audio_source_host_refs_.find(
+                                request.audio_source_host_ref);
+                            if (it == proxy->audio_source_host_refs_.end())
+                                return Ack{};
+                            source = it->second;
+                        }
+                        proxy->host_instance_->modelUpdateControllerInterface
+                            ->notifyAudioSourceAnalysisProgress(
+                                proxy->host_instance_->modelUpdateControllerHostRef,
+                                source,
+                                static_cast<ARA::ARAAnalysisProgressState>(
+                                    request.state), request.value);
                         return Ack{};
-                    if (!proxy->host_instance_ ||
-                        !proxy->host_instance_->modelUpdateControllerInterface)
-                        return Ack{};
-                    std::lock_guard ref_lock(proxy->host_refs_mutex_);
-                    auto src_it = proxy->audio_source_host_refs_.find(
-                        request.audio_source_host_ref);
-                    if (src_it == proxy->audio_source_host_refs_.end())
-                        return Ack{};
-                    proxy->host_instance_->modelUpdateControllerInterface
-                        ->notifyAudioSourceAnalysisProgress(
-                            proxy->host_instance_->modelUpdateControllerHostRef,
-                            src_it->second,
-                            static_cast<ARA::ARAAnalysisProgressState>(
-                                request.state),
-                            request.value);
-                    return Ack{};
+                    });
                 },
                 [&](const YaAra::HostCallback::NotifyAudioSourceContentChanged&
                         request)
                     -> YaAra::HostCallback::NotifyAudioSourceContentChanged::
                         Response {
-                    auto proxy = resolve_proxy(request.ara_dc_id);
-                    if (!proxy)
+                    return dispatch_model_update([&]() -> Ack {
+                        auto proxy = resolve_proxy(request.ara_dc_id);
+                        if (!proxy || !proxy->host_instance_ ||
+                            !proxy->host_instance_->modelUpdateControllerInterface)
+                            return Ack{};
+                        ARA::ARAAudioSourceHostRef source{};
+                        {
+                            std::lock_guard lock(proxy->host_refs_mutex_);
+                            auto it = proxy->audio_source_host_refs_.find(
+                                request.audio_source_host_ref);
+                            if (it == proxy->audio_source_host_refs_.end())
+                                return Ack{};
+                            source = it->second;
+                        }
+                        ARA::ARAContentTimeRange ara_range{};
+                        const ARA::ARAContentTimeRange* range_ptr = nullptr;
+                        if (request.range) {
+                            ara_range = {request.range->start, request.range->duration};
+                            range_ptr = &ara_range;
+                        }
+                        proxy->host_instance_->modelUpdateControllerInterface
+                            ->notifyAudioSourceContentChanged(
+                                proxy->host_instance_->modelUpdateControllerHostRef,
+                                source, range_ptr,
+                                static_cast<ARA::ARAContentUpdateFlags>(request.flags));
                         return Ack{};
-                    if (!proxy->host_instance_ ||
-                        !proxy->host_instance_->modelUpdateControllerInterface)
-                        return Ack{};
-                    std::lock_guard ref_lock(proxy->host_refs_mutex_);
-                    auto src_it = proxy->audio_source_host_refs_.find(
-                        request.audio_source_host_ref);
-                    if (src_it == proxy->audio_source_host_refs_.end())
-                        return Ack{};
-                    ARA::ARAContentTimeRange ara_range{};
-                    const ARA::ARAContentTimeRange* range_ptr = nullptr;
-                    if (request.range) {
-                        ara_range = {request.range->start,
-                                     request.range->duration};
-                        range_ptr = &ara_range;
-                    }
-                    proxy->host_instance_->modelUpdateControllerInterface
-                        ->notifyAudioSourceContentChanged(
-                            proxy->host_instance_->modelUpdateControllerHostRef,
-                            src_it->second,
-                            range_ptr,
-                            static_cast<ARA::ARAContentUpdateFlags>(
-                                request.flags));
-                    return Ack{};
+                    });
                 },
                 [&](const YaAra::HostCallback::
                         NotifyAudioModificationContentChanged& request)
                     -> YaAra::HostCallback::
                         NotifyAudioModificationContentChanged::Response {
-                    auto proxy = resolve_proxy(request.ara_dc_id);
-                    if (!proxy)
+                    return dispatch_model_update([&]() -> Ack {
+                        auto proxy = resolve_proxy(request.ara_dc_id);
+                        if (!proxy || !proxy->host_instance_ ||
+                            !proxy->host_instance_->modelUpdateControllerInterface)
+                            return Ack{};
+                        ARA::ARAAudioModificationHostRef modification{};
+                        {
+                            std::lock_guard lock(proxy->host_refs_mutex_);
+                            auto it = proxy->audio_modification_host_refs_.find(
+                                request.audio_modification_host_ref);
+                            if (it == proxy->audio_modification_host_refs_.end())
+                                return Ack{};
+                            modification = it->second;
+                        }
+                        ARA::ARAContentTimeRange ara_range{};
+                        const ARA::ARAContentTimeRange* range_ptr = nullptr;
+                        if (request.range) {
+                            ara_range = {request.range->start, request.range->duration};
+                            range_ptr = &ara_range;
+                        }
+                        proxy->host_instance_->modelUpdateControllerInterface
+                            ->notifyAudioModificationContentChanged(
+                                proxy->host_instance_->modelUpdateControllerHostRef,
+                                modification, range_ptr,
+                                static_cast<ARA::ARAContentUpdateFlags>(request.flags));
                         return Ack{};
-                    if (!proxy->host_instance_ ||
-                        !proxy->host_instance_->modelUpdateControllerInterface)
-                        return Ack{};
-                    std::lock_guard ref_lock(proxy->host_refs_mutex_);
-                    auto mod_it = proxy->audio_modification_host_refs_.find(
-                        request.audio_modification_host_ref);
-                    if (mod_it == proxy->audio_modification_host_refs_.end())
-                        return Ack{};
-                    ARA::ARAContentTimeRange ara_range{};
-                    const ARA::ARAContentTimeRange* range_ptr = nullptr;
-                    if (request.range) {
-                        ara_range = {request.range->start,
-                                     request.range->duration};
-                        range_ptr = &ara_range;
-                    }
-                    proxy->host_instance_->modelUpdateControllerInterface
-                        ->notifyAudioModificationContentChanged(
-                            proxy->host_instance_->modelUpdateControllerHostRef,
-                            mod_it->second,
-                            range_ptr,
-                            static_cast<ARA::ARAContentUpdateFlags>(
-                                request.flags));
-                    return Ack{};
+                    });
                 },
                 [&](const YaAra::HostCallback::
                         NotifyPlaybackRegionContentChanged& request)
                     -> YaAra::HostCallback::
                         NotifyPlaybackRegionContentChanged::Response {
-                    auto proxy = resolve_proxy(request.ara_dc_id);
-                    if (!proxy)
+                    return dispatch_model_update([&]() -> Ack {
+                        auto proxy = resolve_proxy(request.ara_dc_id);
+                        if (!proxy || !proxy->host_instance_ ||
+                            !proxy->host_instance_->modelUpdateControllerInterface)
+                            return Ack{};
+                        ARA::ARAPlaybackRegionHostRef region{};
+                        {
+                            std::lock_guard lock(proxy->host_refs_mutex_);
+                            auto it = proxy->playback_region_host_refs_.find(
+                                request.playback_region_host_ref);
+                            if (it == proxy->playback_region_host_refs_.end())
+                                return Ack{};
+                            region = it->second;
+                        }
+                        ARA::ARAContentTimeRange ara_range{};
+                        const ARA::ARAContentTimeRange* range_ptr = nullptr;
+                        if (request.range) {
+                            ara_range = {request.range->start, request.range->duration};
+                            range_ptr = &ara_range;
+                        }
+                        proxy->host_instance_->modelUpdateControllerInterface
+                            ->notifyPlaybackRegionContentChanged(
+                                proxy->host_instance_->modelUpdateControllerHostRef,
+                                region, range_ptr,
+                                static_cast<ARA::ARAContentUpdateFlags>(request.flags));
                         return Ack{};
-                    if (!proxy->host_instance_ ||
-                        !proxy->host_instance_->modelUpdateControllerInterface)
-                        return Ack{};
-                    std::lock_guard ref_lock(proxy->host_refs_mutex_);
-                    auto reg_it = proxy->playback_region_host_refs_.find(
-                        request.playback_region_host_ref);
-                    if (reg_it == proxy->playback_region_host_refs_.end())
-                        return Ack{};
-                    ARA::ARAContentTimeRange ara_range{};
-                    const ARA::ARAContentTimeRange* range_ptr = nullptr;
-                    if (request.range) {
-                        ara_range = {request.range->start,
-                                     request.range->duration};
-                        range_ptr = &ara_range;
-                    }
-                    proxy->host_instance_->modelUpdateControllerInterface
-                        ->notifyPlaybackRegionContentChanged(
-                            proxy->host_instance_->modelUpdateControllerHostRef,
-                            reg_it->second,
-                            range_ptr,
-                            static_cast<ARA::ARAContentUpdateFlags>(
-                                request.flags));
-                    return Ack{};
+                    });
                 },
-                [&](const YaAra::HostCallback::NotifyDocumentDataChanged&
-                        request)
-                    -> YaAra::HostCallback::NotifyDocumentDataChanged::
-                        Response {
-                    auto proxy = resolve_proxy(request.ara_dc_id);
-                    if (!proxy)
+                [&](const YaAra::HostCallback::NotifyDocumentDataChanged& request)
+                    -> YaAra::HostCallback::NotifyDocumentDataChanged::Response {
+                    return dispatch_model_update([&]() -> Ack {
+                        auto proxy = resolve_proxy(request.ara_dc_id);
+                        if (!proxy)
+                            return Ack{};
+                        const auto* iface = proxy->host_instance_
+                                                ? proxy->host_instance_->modelUpdateControllerInterface
+                                                : nullptr;
+                        if (iface && iface->structSize >=
+                                         ARA_IMPLEMENTED_STRUCT_SIZE(
+                                             ARAModelUpdateControllerInterface,
+                                             notifyDocumentDataChanged) &&
+                            iface->notifyDocumentDataChanged)
+                            iface->notifyDocumentDataChanged(
+                                proxy->host_instance_->modelUpdateControllerHostRef);
                         return Ack{};
-                    const auto* iface =
-                        proxy->host_instance_
-                            ? proxy->host_instance_
-                                  ->modelUpdateControllerInterface
-                            : nullptr;
-                    if (iface &&
-                        iface->structSize >=
-                            ARA_IMPLEMENTED_STRUCT_SIZE(
-                                ARAModelUpdateControllerInterface,
-                                notifyDocumentDataChanged) &&
-                        iface->notifyDocumentDataChanged)
-                        iface->notifyDocumentDataChanged(
-                            proxy->host_instance_
-                                ->modelUpdateControllerHostRef);
-                    return Ack{};
+                    });
                 },
                 [&](const YaAra::HostCallback::RequestStartPlayback& request)
                     -> YaAra::HostCallback::RequestStartPlayback::Response {

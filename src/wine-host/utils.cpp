@@ -17,6 +17,7 @@
 #include "utils.h"
 
 #include <iostream>
+#include <stdexcept>
 
 #include "bridges/common.h"
 
@@ -84,7 +85,23 @@ MainContext::MainContext()
       watchdog_context_(),
       watchdog_timer_(watchdog_context_) {}
 
+#ifdef WITH_ARA
+static thread_local MainContext* ara_timer_context = nullptr;
+
+static void CALLBACK poll_ara_timer(HWND, UINT, UINT_PTR, DWORD) {
+    if (ara_timer_context)
+        ara_timer_context->poll_ara_context();
+}
+#endif
+
 void MainContext::run() {
+#ifdef WITH_ARA
+    // Modal Win32 dialogs must still service ARA model calls.
+    ara_timer_context = this;
+    const UINT_PTR ara_timer = SetTimer(nullptr, 0, 20, poll_ara_timer);
+    if (!ara_timer)
+        throw std::runtime_error("Could not start the ARA GUI timer");
+#endif
     // We need to know which thread is the GUI thread because mutual recursion
     // in VST3 plugins needs to be handled differently depending on whether the
     // potentially mutually recursive function was called from an audio thread
@@ -112,6 +129,10 @@ void MainContext::run() {
     }
 
     context_.run();
+#ifdef WITH_ARA
+    KillTimer(nullptr, ara_timer);
+    ara_timer_context = nullptr;
+#endif
 
     // We only need to check if the host is still running while the main context
     // is also running. If a stop was requested, the entire application is

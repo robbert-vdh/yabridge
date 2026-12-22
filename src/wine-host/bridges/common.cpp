@@ -60,6 +60,14 @@ HostBridge::HostBridge(MainContext& main_context,
 void HostBridge::handle_events() noexcept {
     MSG msg;
 
+    // Keep due timers moving when a plugin continually requests repainting.
+    for (int i = 0; i < max_win32_messages &&
+                    PeekMessage(&msg, nullptr, WM_TIMER, WM_TIMER, PM_REMOVE);
+         i++) {
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+
     int limit = max_win32_messages;
     for (int i = 0; i < limit && PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE);
          i++) {
