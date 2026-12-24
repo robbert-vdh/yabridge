@@ -294,19 +294,22 @@ class MainContext {
         // dispatching window messages in between, even when the burst window
         // below is disabled.
         // Reset before every poll_one() so that mark_ara_call_periodic() called
-        // from inside a drained call can set it to false. If every drained call
-        // was periodic the flag will be false after the loop; if any non-periodic
-        // call ran it will have been reset to true before that call and left true.
+        // from inside a drained call can clear it. Accumulate into a local
+        // `starts_burst` after each call: the loop condition's store(true) also
+        // runs on the final iteration (where poll_one returns 0), so reading
+        // the atomic after the loop would always see true.
         bool ran_any = false;
+        bool starts_burst = false;
         while (ara_call_starts_burst_.store(true, std::memory_order_relaxed),
                ara_context_.poll_one() != 0) {
             ran_any = true;
+            starts_burst |= ara_call_starts_burst_.load(std::memory_order_relaxed);
         }
         if (!ran_any || ara_burst_ms_ == 0) {
             return;
         }
-        if (!ara_call_starts_burst_.load(std::memory_order_relaxed)) {
-            // The drained calls were all periodic model updates, so there is
+        if (!starts_burst) {
+            // Every drained call was a periodic model update, so there is
             // no host sequence in flight worth waiting for
             return;
         }
