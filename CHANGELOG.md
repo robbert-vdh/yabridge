@@ -37,6 +37,8 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   the plugin's main thread functions, from within one of those functions, or when
   the host responded to such a callback by calling the plugin again
   ([#554](https://github.com/robbert-vdh/yabridge/pull/554)).
+- Fixed a crash when a CLAP plugin unregisters a timer from within that timer's
+  callback ([#554](https://github.com/robbert-vdh/yabridge/pull/554)).
 - Fixed an issue where **REAPER** could crash with a `BadWindow` X11 error when
   quickly switching between plugin editors
   ([#531](https://github.com/robbert-vdh/yabridge/pull/531)) This was easy to

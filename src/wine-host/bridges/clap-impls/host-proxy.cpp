@@ -582,6 +582,11 @@ void clap_host_proxy::async_schedule_timer_support_timer(clap_id timer_id) {
         instance.extensions.timer_support->on_timer(instance.plugin.get(),
                                                     timer_id);
 
-        async_schedule_timer_support_timer(timer_id);
+        // The plugin may have unregistered the timer from within `on_timer()`.
+        // This also happens when the host deactivates the plugin in response to
+        // a callback the plugin makes from that function.
+        if (timers_.contains(timer_id)) {
+            async_schedule_timer_support_timer(timer_id);
+        }
     });
 }
