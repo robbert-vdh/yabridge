@@ -17,6 +17,8 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <shared_mutex>
 #include <thread>
 
@@ -266,6 +268,14 @@ class ClapPluginBridge : PluginBridge<ClapSockets<std::jthread>> {
      *   called. If this returns `false`, then nothing was run.
      */
     bool handle_pending_callbacks_during_mutual_recursion();
+
+    /**
+     * Get exclusive access to `plugin_proxies_` on the host's main thread. The
+     * threads that handle the plugin's callbacks hold on to a shared lock until
+     * the main thread has run the callback, so instead of only waiting for the
+     * lock we'll need to run those callbacks here.
+     */
+    std::unique_lock<std::shared_mutex> lock_plugin_proxies();
 
     /**
      * Handles callbacks from the plugin to the host over the
