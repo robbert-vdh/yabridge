@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <iostream>
 #include <map>
 #include <shared_mutex>
@@ -288,6 +289,27 @@ class ClapBridge : public HostBridge {
     }
 
     /**
+     * The same as `send_mutually_recursive_main_thread_message()`, but for the
+     * thread-safe `clap_host_gui` functions. The native plugin doesn't call
+     * these from the host's main thread. The host may still call the plugin's
+     * functions on its main thread and wait for those before returning from the
+     * callback, for instance to resize the editor. We cannot tell those
+     * function calls apart from unrelated ones, so all function calls will be
+     * handled during these callbacks.
+     *
+     * @see run_on_gui_thread
+     */
+    template <typename T>
+    typename T::Response send_gui_callback(const T& object) {
+        active_gui_callbacks_++;
+        const typename T::Response response =
+            send_mutually_recursive_main_thread_message(object);
+        active_gui_callbacks_--;
+
+        return response;
+    }
+
+    /**
      * Crazy functions ask for crazy naming. This is the other part of
      * `send_mutually_recursive_main_thread_message()`, for executing mutually
      * recursive functions on the GUI thread. If another thread is currently
@@ -306,6 +328,32 @@ class ClapBridge : public HostBridge {
         if (const auto result =
                 mutual_recursion_.maybe_handle(std::forward<F>(fn))) {
             return *result;
+        } else {
+            return main_context_.run_in_context(std::forward<F>(fn)).get();
+        }
+    }
+
+    /**
+     * Run a plugin function on the GUI thread. If the host called the function
+     * while it was handling one of the plugin's callbacks, then the GUI thread
+     * is waiting for that callback and `fn` is run from there using
+     * `do_mutual_recursion_on_gui_thread()`. In all other cases we'll wait
+     * until the GUI thread is done with what it's currently doing. The native
+     * plugin will still handle callbacks in the meantime.
+     *
+     * We can't always use `do_mutual_recursion_on_gui_thread()` because the GUI
+     * thread may be waiting for an unrelated callback. Without yabridge the
+     * plugin would never be called from within that callback. The exception to
+     * this are the callbacks sent with `send_gui_callback()`.
+     *
+     * @param request The request object. This needs to have a `during_callback`
+     *   field.
+     * @param fn The function to run on the GUI thread.
+     */
+    template <typename T, std::invocable F>
+    std::invoke_result_t<F> run_on_gui_thread(const T& request, F&& fn) {
+        if (request.during_callback || active_gui_callbacks_ > 0) {
+            return do_mutual_recursion_on_gui_thread(std::forward<F>(fn));
         } else {
             return main_context_.run_in_context(std::forward<F>(fn)).get();
         }
@@ -444,4 +492,10 @@ class ClapBridge : public HostBridge {
      * response.
      */
     MutualRecursionHelper<Win32Thread> mutual_recursion_;
+
+    /**
+     * The number of `send_gui_callback()` calls currently waiting for a
+     * response.
+     */
+    std::atomic_size_t active_gui_callbacks_ = 0;
 };

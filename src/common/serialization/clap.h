@@ -50,6 +50,13 @@
  * encodes the information we request or the operation we want to perform. A
  * request of type `ClapControlRequest(T)` should send back a `T::Response`.
  * These messages are for main thread functions.
+ *
+ * Some of these messages have a `during_callback` field. This is set by
+ * `ClapPluginBridge::send_mutually_recursive_main_thread_message()` when the
+ * host calls the function while it's handling one of the plugin's callbacks.
+ * The plugin will be waiting for that callback, so only in that case the
+ * function needs to be called from within it. See
+ * `ClapBridge::run_on_gui_thread()`.
  */
 // FIXME: Remove the `WantsConfiguration`. For some reason bitsery just won't
 //        serialize this without it.

@@ -247,7 +247,7 @@ clap_host_proxy::ext_gui_resize_hints_changed(const clap_host_t* host) {
     assert(host && host->host_data);
     auto self = static_cast<const clap_host_proxy*>(host->host_data);
 
-    self->bridge_.send_mutually_recursive_main_thread_message(
+    self->bridge_.send_gui_callback(
         clap::ext::gui::host::ResizeHintsChanged{
             .owner_instance_id = self->owner_instance_id()});
 }
@@ -275,7 +275,7 @@ bool CLAP_ABI clap_host_proxy::ext_gui_request_resize(const clap_host_t* host,
     }
 
     const bool result =
-        self->bridge_.send_mutually_recursive_main_thread_message(
+        self->bridge_.send_gui_callback(
             clap::ext::gui::host::RequestResize{
                 .owner_instance_id = self->owner_instance_id(),
                 .width = width,
@@ -294,7 +294,7 @@ bool CLAP_ABI clap_host_proxy::ext_gui_request_show(const clap_host_t* host) {
     assert(host && host->host_data);
     auto self = static_cast<const clap_host_proxy*>(host->host_data);
 
-    return self->bridge_.send_mutually_recursive_main_thread_message(
+    return self->bridge_.send_gui_callback(
         clap::ext::gui::host::RequestShow{.owner_instance_id =
                                               self->owner_instance_id()});
 }
@@ -303,7 +303,7 @@ bool CLAP_ABI clap_host_proxy::ext_gui_request_hide(const clap_host_t* host) {
     assert(host && host->host_data);
     auto self = static_cast<const clap_host_proxy*>(host->host_data);
 
-    return self->bridge_.send_mutually_recursive_main_thread_message(
+    return self->bridge_.send_gui_callback(
         clap::ext::gui::host::RequestHide{.owner_instance_id =
                                               self->owner_instance_id()});
 }
@@ -313,7 +313,7 @@ void CLAP_ABI clap_host_proxy::ext_gui_closed(const clap_host_t* host,
     assert(host && host->host_data);
     auto self = static_cast<const clap_host_proxy*>(host->host_data);
 
-    self->bridge_.send_mutually_recursive_main_thread_message(
+    self->bridge_.send_gui_callback(
         clap::ext::gui::host::Closed{
             .owner_instance_id = self->owner_instance_id(),
             .was_destroyed = was_destroyed});
@@ -557,8 +557,9 @@ void CLAP_ABI clap_host_proxy::ext_voice_info_changed(const clap_host_t* host) {
     assert(host && host->host_data);
     auto self = static_cast<const clap_host_proxy*>(host->host_data);
 
-    self->bridge_.send_main_thread_message(clap::ext::voice_info::host::Changed{
-        .owner_instance_id = self->owner_instance_id()});
+    self->bridge_.send_mutually_recursive_main_thread_message(
+        clap::ext::voice_info::host::Changed{.owner_instance_id =
+                                                 self->owner_instance_id()});
 }
 
 void clap_host_proxy::async_schedule_timer_support_timer(clap_id timer_id) {

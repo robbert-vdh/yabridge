@@ -16,7 +16,6 @@
 
 #pragma once
 
-#include <future>
 #include <thread>
 #include <vector>
 
@@ -33,8 +32,6 @@
 #include <clap/ext/tail.h>
 #include <clap/ext/voice-info.h>
 #include <clap/plugin.h>
-#include <rigtorp/MPMCQueue.h>
-#include <function2/function2.hpp>
 
 #include "../../common/serialization/clap/ext/params.h"
 #include "../../common/serialization/clap/plugin.h"
@@ -87,17 +84,6 @@ struct ClapHostExtensions {
 class clap_plugin_proxy {
    public:
     /**
-     * A function that can be called on the host's main thread through a
-     * combination of `clap_host::request_callback()` and
-     * `clap_plugin::on_main_thread()`. This is identical to
-     * `fu2::unique_function<void()>` except that it doesn't throw and is
-     * noexcept move assignable. That is a requirement for using these in the
-     * MPMC queue.
-     */
-    using HostCallback = fu2::
-        function_base<true, false, fu2::capacity_default, false, true, void()>;
-
-    /**
      * Construct a proxy for a plugin that has already been created on the Wine
      * side. This is done in our `clap_plugin_factory::create()` implementation.
      * The instance ID lets us link calls the host makes on a plugin object to a
@@ -125,38 +111,6 @@ class clap_plugin_proxy {
      * The instance ID of the plugin instance this proxy belongs to.
      */
     inline size_t instance_id() const { return instance_id_; }
-
-    /**
-     * Asynchronously run a function on the host's main thread, returning the
-     * result as a future.
-     *
-     * Instead of calling this directly, `ClapBridge::run_on_main_thread()`
-     * should be used instead. That also handles mutually recursive main thread
-     * callbacks.
-     */
-    template <std::invocable F>
-    std::future<std::invoke_result_t<F>> run_on_main_thread(F&& fn) {
-        using Result = std::invoke_result_t<F>;
-
-        std::promise<Result> response_promise{};
-        std::future<Result> response_future = response_promise.get_future();
-        pending_callbacks_.push(HostCallback(
-            [fn = std::forward<F>(fn),
-             response_promise = std::move(response_promise)]() mutable {
-                if constexpr (std::is_void_v<Result>) {
-                    fn();
-                    response_promise.set_value();
-                } else {
-                    response_promise.set_value(fn());
-                }
-            }));
-
-        // In theory the host will now call `clap_plugin::on_main_thread()`,
-        // where we can pop the function from the queue
-        host_->request_callback(host_);
-
-        return response_future;
-    }
 
     /**
      * Clear the parameter information cache. Needs to be called when the plugin
@@ -387,12 +341,6 @@ class clap_plugin_proxy {
      * extensions from our plugin proxy.
      */
     clap::plugin::SupportedPluginExtensions supported_extensions_;
-
-    /**
-     * Pending callbacks that must be sent to the host on the main thread. If a
-     * socket needs to make a main thread function call, it will
-     */
-    rigtorp::MPMCQueue<HostCallback> pending_callbacks_;
 
     /**
      * Caches the info structs for all of a plugin's parameters. This is queried

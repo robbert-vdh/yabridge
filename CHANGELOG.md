@@ -31,6 +31,12 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 - Fixed VST3 plugins potentially freezing in **Bitwig Studio** when interacting
   with parameters while the plugin's state was being saved
   ([#505](https://github.com/robbert-vdh/yabridge/pull/505)).
+- Fixed multiple situations where a CLAP plugin and the host could end up waiting
+  for each other. This could happen when the plugin called the host, for instance
+  using `clap_host_params::rescan()`, at the same time as the host called one of
+  the plugin's main thread functions, from within one of those functions, or when
+  the host responded to such a callback by calling the plugin again
+  ([#554](https://github.com/robbert-vdh/yabridge/pull/554)).
 - Fixed an issue where **REAPER** could crash with a `BadWindow` X11 error when
   quickly switching between plugin editors
   ([#531](https://github.com/robbert-vdh/yabridge/pull/531)) This was easy to

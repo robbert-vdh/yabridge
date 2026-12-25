@@ -336,7 +336,8 @@ const void* ClapPluginBridge::get_factory(const char* factory_id) {
             // If the plugin does not support this factory type, then we'll also
             // return a null poitner
             const clap::factory::plugin_factory::ListResponse response =
-                send_main_thread_message(clap::factory::plugin_factory::List{});
+                send_mutually_recursive_main_thread_message(
+                    clap::factory::plugin_factory::List{});
             if (!response.descriptors) {
                 return nullptr;
             }
@@ -443,4 +444,23 @@ void ClapPluginBridge::unregister_plugin_proxy(size_t instance_id) {
 
     plugin_proxies_.erase(instance_id);
     sockets_.remove_audio_thread(instance_id);
+}
+
+void ClapPluginBridge::run_pending_callbacks() {
+    HostCallback callback;
+    while (pending_callbacks_.try_pop(callback)) {
+        active_callbacks_++;
+        callback();
+        active_callbacks_--;
+    }
+}
+
+bool ClapPluginBridge::handle_pending_callbacks_during_mutual_recursion() {
+    return mutual_recursion_
+        .maybe_handle([this]() {
+            run_pending_callbacks();
+
+            return Ack{};
+        })
+        .has_value();
 }

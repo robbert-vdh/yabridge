@@ -133,11 +133,13 @@ struct Select {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
     clap_id config_id;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
         s.value4b(config_id);
     }
 };
