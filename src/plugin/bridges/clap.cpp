@@ -336,7 +336,8 @@ const void* ClapPluginBridge::get_factory(const char* factory_id) {
             // If the plugin does not support this factory type, then we'll also
             // return a null poitner
             const clap::factory::plugin_factory::ListResponse response =
-                send_main_thread_message(clap::factory::plugin_factory::List{});
+                send_mutually_recursive_main_thread_message(
+                    clap::factory::plugin_factory::List{});
             if (!response.descriptors) {
                 return nullptr;
             }
@@ -364,11 +365,10 @@ ClapPluginBridge::get_proxy(size_t instance_id) noexcept {
 
 void ClapPluginBridge::register_plugin_proxy(
     std::unique_ptr<clap_plugin_proxy> plugin_proxy) {
-    std::unique_lock lock(plugin_proxies_mutex_);
-
     assert(plugin_proxy);
 
     const size_t instance_id = plugin_proxy->instance_id();
+    const auto lock = lock_plugin_proxies();
     plugin_proxies_.emplace(instance_id, std::move(plugin_proxy));
 
     // For optimization reaons we use dedicated sockets for functions that will
@@ -439,8 +439,40 @@ void ClapPluginBridge::register_plugin_proxy(
 }
 
 void ClapPluginBridge::unregister_plugin_proxy(size_t instance_id) {
-    std::lock_guard lock(plugin_proxies_mutex_);
+    const auto lock = lock_plugin_proxies();
 
     plugin_proxies_.erase(instance_id);
     sockets_.remove_audio_thread(instance_id);
+}
+
+std::unique_lock<std::shared_mutex> ClapPluginBridge::lock_plugin_proxies() {
+    std::unique_lock lock(plugin_proxies_mutex_, std::try_to_lock);
+    while (!lock.owns_lock()) {
+        run_pending_callbacks();
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+
+        // This may fail spuriously, in which case we'll simply try again
+        [[maybe_unused]] const bool success = lock.try_lock();
+    }
+
+    return lock;
+}
+
+void ClapPluginBridge::run_pending_callbacks() {
+    HostCallback callback;
+    while (pending_callbacks_.try_pop(callback)) {
+        active_callbacks_++;
+        callback();
+        active_callbacks_--;
+    }
+}
+
+bool ClapPluginBridge::handle_pending_callbacks_during_mutual_recursion() {
+    return mutual_recursion_
+        .maybe_handle([this]() {
+            run_pending_callbacks();
+
+            return Ack{};
+        })
+        .has_value();
 }

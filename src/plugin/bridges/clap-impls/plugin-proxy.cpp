@@ -141,10 +141,7 @@ clap_plugin_proxy::clap_plugin_proxy(ClapPluginBridge& bridge,
       }),
       ext_voice_info_vtable(clap_plugin_voice_info_t{
           .get = ext_voice_info_get,
-      }),
-      // These function objects are relatively large, and we probably won't be
-      // getting that many of them
-      pending_callbacks_(128) {}
+      }) {}
 
 void clap_plugin_proxy::clear_param_info_cache() {
     std::lock_guard lock(param_info_cache_mutex_);
@@ -369,12 +366,9 @@ clap_plugin_proxy::plugin_on_main_thread(const struct clap_plugin* plugin) {
     assert(plugin && plugin->plugin_data);
     auto self = static_cast<clap_plugin_proxy*>(plugin->plugin_data);
 
-    // Functions are pushed to this queue so they can be run on the host's main
-    // thread
-    HostCallback callback;
-    while (self->pending_callbacks_.try_pop(callback)) {
-        callback();
-    }
+    // The functions scheduled by `ClapPluginBridge::run_on_main_thread()` are
+    // run here, unless that has already been done during another function call
+    self->bridge_.run_pending_callbacks();
 }
 
 uint32_t CLAP_ABI
@@ -464,7 +458,7 @@ clap_plugin_proxy::ext_gui_is_api_supported(const clap_plugin_t* plugin,
         return false;
     }
 
-    return self->bridge_.send_main_thread_message(
+    return self->bridge_.send_mutually_recursive_main_thread_message(
         clap::ext::gui::plugin::IsApiSupported{
             .instance_id = self->instance_id(),
             // This will be translated to WIN32 on the Wine plugin host side
@@ -517,7 +511,7 @@ bool CLAP_ABI clap_plugin_proxy::ext_gui_set_scale(const clap_plugin_t* plugin,
     assert(plugin && plugin->plugin_data);
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
-    return self->bridge_.send_main_thread_message(
+    return self->bridge_.send_mutually_recursive_main_thread_message(
         clap::ext::gui::plugin::SetScale{.instance_id = self->instance_id(),
                                          .scale = scale});
 }
@@ -529,8 +523,9 @@ bool CLAP_ABI clap_plugin_proxy::ext_gui_get_size(const clap_plugin_t* plugin,
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
     const clap::ext::gui::plugin::GetSizeResponse response =
-        self->bridge_.send_main_thread_message(clap::ext::gui::plugin::GetSize{
-            .instance_id = self->instance_id()});
+        self->bridge_.send_mutually_recursive_main_thread_message(
+            clap::ext::gui::plugin::GetSize{.instance_id =
+                                                self->instance_id()});
 
     if (response.result) {
         *width = response.width;
@@ -545,7 +540,7 @@ clap_plugin_proxy::ext_gui_can_resize(const clap_plugin_t* plugin) {
     assert(plugin && plugin->plugin_data);
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
-    return self->bridge_.send_main_thread_message(
+    return self->bridge_.send_mutually_recursive_main_thread_message(
         clap::ext::gui::plugin::CanResize{.instance_id = self->instance_id()});
 }
 
@@ -556,7 +551,7 @@ clap_plugin_proxy::ext_gui_get_resize_hints(const clap_plugin_t* plugin,
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
     const clap::ext::gui::plugin::GetResizeHintsResponse response =
-        self->bridge_.send_main_thread_message(
+        self->bridge_.send_mutually_recursive_main_thread_message(
             clap::ext::gui::plugin::GetResizeHints{.instance_id =
                                                        self->instance_id()});
     if (response.result) {
@@ -576,7 +571,7 @@ clap_plugin_proxy::ext_gui_adjust_size(const clap_plugin_t* plugin,
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
     const clap::ext::gui::plugin::AdjustSizeResponse response =
-        self->bridge_.send_main_thread_message(
+        self->bridge_.send_mutually_recursive_main_thread_message(
             clap::ext::gui::plugin::AdjustSize{
                 .instance_id = self->instance_id(),
                 .width = *width,
@@ -596,7 +591,7 @@ bool CLAP_ABI clap_plugin_proxy::ext_gui_set_size(const clap_plugin_t* plugin,
     assert(plugin && plugin->plugin_data);
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
-    return self->bridge_.send_main_thread_message(
+    return self->bridge_.send_mutually_recursive_main_thread_message(
         clap::ext::gui::plugin::SetSize{.instance_id = self->instance_id(),
                                         .width = width,
                                         .height = height});
@@ -610,7 +605,7 @@ clap_plugin_proxy::ext_gui_set_parent(const clap_plugin_t* plugin,
 
     // We only support X11 windows right now, so this will always be an X11
     // window
-    return self->bridge_.send_main_thread_message(
+    return self->bridge_.send_mutually_recursive_main_thread_message(
         clap::ext::gui::plugin::SetParent{.instance_id = self->instance_id(),
                                           .x11_window = window->x11});
 }
@@ -636,7 +631,7 @@ bool CLAP_ABI clap_plugin_proxy::ext_gui_show(const clap_plugin_t* plugin) {
     assert(plugin && plugin->plugin_data);
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
-    return self->bridge_.send_main_thread_message(
+    return self->bridge_.send_mutually_recursive_main_thread_message(
         clap::ext::gui::plugin::Show{.instance_id = self->instance_id()});
 }
 
@@ -644,7 +639,7 @@ bool CLAP_ABI clap_plugin_proxy::ext_gui_hide(const clap_plugin_t* plugin) {
     assert(plugin && plugin->plugin_data);
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
-    return self->bridge_.send_main_thread_message(
+    return self->bridge_.send_mutually_recursive_main_thread_message(
         clap::ext::gui::plugin::Hide{.instance_id = self->instance_id()});
 }
 
@@ -855,7 +850,7 @@ bool CLAP_ABI clap_plugin_proxy::ext_render_has_hard_realtime_requirement(
     assert(plugin && plugin->plugin_data);
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
-    return self->bridge_.send_main_thread_message(
+    return self->bridge_.send_mutually_recursive_main_thread_message(
         clap::ext::render::plugin::HasHardRealtimeRequirement{
             .instance_id = self->instance_id()});
 }
@@ -865,7 +860,7 @@ bool CLAP_ABI clap_plugin_proxy::ext_render_set(const clap_plugin_t* plugin,
     assert(plugin && plugin->plugin_data);
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
-    return self->bridge_.send_main_thread_message(
+    return self->bridge_.send_mutually_recursive_main_thread_message(
         clap::ext::render::plugin::Set{.instance_id = self->instance_id(),
                                        .mode = mode});
 }
@@ -876,7 +871,7 @@ bool CLAP_ABI clap_plugin_proxy::ext_state_save(const clap_plugin_t* plugin,
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
     const clap::ext::state::plugin::SaveResponse response =
-        self->bridge_.send_main_thread_message(
+        self->bridge_.send_mutually_recursive_main_thread_message(
             clap::ext::state::plugin::Save{.instance_id = self->instance_id()});
     if (response.result) {
         response.result->write_to_stream(*stream);
@@ -915,7 +910,7 @@ bool CLAP_ABI clap_plugin_proxy::ext_voice_info_get(const clap_plugin_t* plugin,
     auto self = static_cast<const clap_plugin_proxy*>(plugin->plugin_data);
 
     const clap::ext::voice_info::plugin::GetResponse response =
-        self->bridge_.send_main_thread_message(
+        self->bridge_.send_mutually_recursive_main_thread_message(
             clap::ext::voice_info::plugin::Get{.instance_id =
                                                    self->instance_id()});
     if (response.result) {

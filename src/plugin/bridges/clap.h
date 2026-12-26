@@ -16,8 +16,14 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
+#include <mutex>
 #include <shared_mutex>
 #include <thread>
+
+#include <rigtorp/MPMCQueue.h>
+#include <function2/function2.hpp>
 
 #include "../../common/communication/clap.h"
 #include "../../common/logging/clap.h"
@@ -141,24 +147,39 @@ class ClapPluginBridge : PluginBridge<ClapSockets<std::jthread>> {
             std::pair<ClapLogger&, bool>(logger_, true));
     }
 
-    // TODO: Do we need this for CLAP? If we do, update the docstring
     /**
      * Send a message meant to be executed on the main thread, and allow other
      * threads to call functions on _this thread_ while we're waiting for a
      * response. This lets us execute functions from the host's main thread
      * while it is also calling functions from that same thread. Because of
      * that, we also know that while this function is being called the host
-     * won't be able to handle any `clap_host::request_callback()` requests. We
-     * need this for a couple situations, like a plugin calling
-     * `clap_host_*::rescan()` during state loading.
+     * won't be able to handle any `clap_host::request_callback()` requests.
+     *
+     * This needs to be used for every function the Wine plugin host handles on
+     * its GUI thread. That thread may be waiting for a callback at that point,
+     * either because the plugin calls the host from within the function, or
+     * because the plugin was already doing so when the host called the
+     * function. In both cases our host's main thread is needed to answer the
+     * callback before the plugin can answer us. `send_main_thread_message()` is
+     * only safe for functions that don't involve the GUI thread.
      *
      * We use the same trick in `ClapBridge`.
      */
     template <typename T>
-    typename T::Response send_mutually_recursive_main_thread_message(
-        const T& object) {
-        return mutual_recursion_.fork(
-            [&]() { return send_main_thread_message(object); });
+    typename T::Response send_mutually_recursive_main_thread_message(T object) {
+        if constexpr (requires { object.during_callback; }) {
+            object.during_callback = active_callbacks_ > 0;
+        }
+
+        return mutual_recursion_.fork([&]() {
+            // These would otherwise have to wait until this function returns,
+            // and this function may have to wait for them
+            if (!pending_callbacks_.empty()) {
+                handle_pending_callbacks_during_mutual_recursion();
+            }
+
+            return send_main_thread_message(object);
+        });
     }
 
     /**
@@ -166,14 +187,16 @@ class ClapPluginBridge : PluginBridge<ClapSockets<std::jthread>> {
      *
      * If `send_mutually_recursive_main_thread_message()` is currently being
      * called, then run `fn` on the thread that's currently calling that
-     * function and return the result of the call.
+     * function.
      *
-     * Otherwise, use `clap_plugin_proxy::run_on_main_thread()` to use CLAP's
-     * `clap_plugin::request_callback()` mechanic.
+     * Otherwise, use CLAP's `clap_host::request_callback()` mechanic to run it
+     * during `clap_plugin::on_main_thread()`. If the host calls
+     * `send_mutually_recursive_main_thread_message()` before it gets around to
+     * doing that, then `fn` is run there instead.
      *
-     * @return The result of calling `fn`
+     * @return A future that will contain the result of calling `fn`.
      *
-     * @see clap_plugin_proxy::run_on_main_thread
+     * @see run_pending_callbacks
      */
     template <std::invocable F>
     std::future<std::invoke_result_t<F>> run_on_main_thread(
@@ -181,42 +204,42 @@ class ClapPluginBridge : PluginBridge<ClapSockets<std::jthread>> {
         F&& fn) {
         using Result = std::invoke_result_t<F>;
 
-        // If `ClapBridge::send_mutually_recursive_main_thread_message()` is
-        // currently being called, then we'll call `fn` from that same thread.
-        // Otherwise we'll schedule the task to be run using the host's main
-        // thread using `clap_host::request_callback()`. This is needed because
-        // `request_callback()` won't do anything if that thread is currently
-        // blocked.
+        std::promise<Result> response_promise{};
+        std::future<Result> response_future = response_promise.get_future();
 
-        // Modifying the `mutual_recursion_` methods to handle `void` correctly
-        // would lead to a lot more template soup, so we'll just work around it
-        // here.
-        // TODO: At some point, do improve the API so it can handle void without
-        //       workaorunds
-        if constexpr (std::is_void_v<Result>) {
-            if (const auto result =
-                    mutual_recursion_.maybe_handle([f = std::forward<F>(fn)]() {
-                        f();
-                        return Ack{};
-                    })) {
-                // Apparently there's no way to just create a ready future
-                std::promise<void> result_promise;
-                result_promise.set_value();
+        // The order matters here. The callback is added to the queue before we
+        // check whether the main thread is currently waiting for a response,
+        // and the main thread only checks the queue after it has started
+        // accepting work. That way one of the two will always see the other. If
+        // this were done the other way around, then the callback could end up
+        // waiting for `clap_plugin::on_main_thread()` while the main thread is
+        // blocked on a function that can only return after this callback.
+        pending_callbacks_.push(HostCallback(
+            [fn = std::forward<F>(fn),
+             response_promise = std::move(response_promise)]() mutable {
+                if constexpr (std::is_void_v<Result>) {
+                    fn();
+                    response_promise.set_value();
+                } else {
+                    response_promise.set_value(fn());
+                }
+            }));
 
-                return result_promise.get_future();
-            }
-        } else {
-            if (const auto result =
-                    mutual_recursion_.maybe_handle(std::forward<F>(fn))) {
-                std::promise<Result> result_promise;
-                result_promise.set_value(std::move(*result));
-
-                return result_promise.get_future();
-            }
+        if (!handle_pending_callbacks_during_mutual_recursion()) {
+            // In theory the host will now call `clap_plugin::on_main_thread()`,
+            // where we can pop the function from the queue
+            plugin.host_->request_callback(plugin.host_);
         }
 
-        return plugin.run_on_main_thread(std::forward<F>(fn));
+        return response_future;
     }
+
+    /**
+     * Run all functions scheduled by `run_on_main_thread()` that have not yet
+     * been run. This must be called from the host's main thread. The functions
+     * may cause the host to call other plugin functions.
+     */
+    void run_pending_callbacks();
 
     /**
      * The logging facility used for this instance of yabridge. Wraps around
@@ -225,6 +248,35 @@ class ClapPluginBridge : PluginBridge<ClapSockets<std::jthread>> {
     ClapLogger logger_;
 
    private:
+    /**
+     * A function that can be called on the host's main thread through a
+     * combination of `clap_host::request_callback()` and
+     * `clap_plugin::on_main_thread()`. This is identical to
+     * `fu2::unique_function<void()>` except that it doesn't throw and is
+     * noexcept move assignable. That is a requirement for using these in the
+     * MPMC queue.
+     */
+    using HostCallback = fu2::
+        function_base<true, false, fu2::capacity_default, false, true, void()>;
+
+    /**
+     * If `send_mutually_recursive_main_thread_message()` is currently being
+     * called and there are pending callbacks, then run those on the thread
+     * that's calling that function and wait for them to finish.
+     *
+     * @return Whether `send_mutually_recursive_main_thread_message()` was being
+     *   called. If this returns `false`, then nothing was run.
+     */
+    bool handle_pending_callbacks_during_mutual_recursion();
+
+    /**
+     * Get exclusive access to `plugin_proxies_` on the host's main thread. The
+     * threads that handle the plugin's callbacks hold on to a shared lock until
+     * the main thread has run the callback, so instead of only waiting for the
+     * lock we'll need to run those callbacks here.
+     */
+    std::unique_lock<std::shared_mutex> lock_plugin_proxies();
+
     /**
      * Handles callbacks from the plugin to the host over the
      * `plugin_host_callback_` sockets.
@@ -273,4 +325,23 @@ class ClapPluginBridge : PluginBridge<ClapSockets<std::jthread>> {
      * cases where this is needed.
      */
     MutualRecursionHelper<std::jthread> mutual_recursion_;
+
+    /**
+     * Callbacks from any of the plugin instances that must be made on the
+     * host's main thread. These are run by `run_pending_callbacks()`. This is
+     * not stored per instance because a function call for one instance also has
+     * to wait for the callbacks made by the other instances, as they all share
+     * the Wine plugin host's GUI thread.
+     *
+     * These function objects are relatively large, and we probably won't be
+     * getting that many of them.
+     */
+    rigtorp::MPMCQueue<HostCallback> pending_callbacks_{128};
+
+    /**
+     * The number of callbacks currently being run by `run_pending_callbacks()`.
+     * This can be more than one when the host calls another plugin function
+     * from within a callback.
+     */
+    std::atomic_size_t active_callbacks_ = 0;
 };

@@ -55,6 +55,7 @@ struct IsApiSupported {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
     /**
      * This will always be X11, we'll currently ignore anything else. X11 gets
      * translated to HWND before passing it to the plugin.
@@ -68,6 +69,7 @@ struct IsApiSupported {
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
         s.value4b(api);
         s.value1b(is_floating);
     }
@@ -84,6 +86,7 @@ struct Create {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
     /**
      * This will always be X11, we'll currently ignore anything else. X11 gets
      * translated to HWND before passing it to the plugin.
@@ -97,6 +100,7 @@ struct Create {
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
         s.value4b(api);
         s.value1b(is_floating);
     }
@@ -109,10 +113,12 @@ struct Destroy {
     using Response = Ack;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
     }
 };
 
@@ -123,11 +129,13 @@ struct SetScale {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
     double scale;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
         s.value8b(scale);
     }
 };
@@ -157,10 +165,12 @@ struct GetSize {
     using Response = GetSizeResponse;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
     }
 };
 
@@ -171,10 +181,12 @@ struct CanResize {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
     }
 };
 
@@ -201,10 +213,12 @@ struct GetResizeHints {
     using Response = GetResizeHintsResponse;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
     }
 };
 
@@ -233,6 +247,7 @@ struct AdjustSize {
     using Response = AdjustSizeResponse;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     uint32_t width;
     uint32_t height;
@@ -240,6 +255,7 @@ struct AdjustSize {
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
         s.value4b(width);
         s.value4b(height);
     }
@@ -252,6 +268,7 @@ struct SetSize {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     uint32_t width;
     uint32_t height;
@@ -259,6 +276,7 @@ struct SetSize {
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
         s.value4b(width);
         s.value4b(height);
     }
@@ -271,6 +289,7 @@ struct SetParent {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     // We only support X11 right now, so we can simplify this a little
     // NOTE: This should be a `clap_xwnd`, but that's defined as an `unsigned
@@ -280,6 +299,7 @@ struct SetParent {
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
         s.value8b(x11_window);
     }
 };
@@ -296,10 +316,12 @@ struct Show {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
     }
 };
 
@@ -310,10 +332,12 @@ struct Hide {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
     }
 };
 

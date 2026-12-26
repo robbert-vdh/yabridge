@@ -35,10 +35,12 @@ struct HasHardRealtimeRequirement {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
     }
 };
 
@@ -49,12 +51,14 @@ struct Set {
     using Response = PrimitiveResponse<bool>;
 
     native_size_t instance_id;
+    bool during_callback = false;
 
     clap_plugin_render_mode mode;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(instance_id);
+        s.value1b(during_callback);
         s.value4b(mode);
     }
 };

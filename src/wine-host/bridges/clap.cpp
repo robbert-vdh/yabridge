@@ -309,8 +309,9 @@ void ClapBridge::run() {
                 -> clap::plugin::Activate::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get()]() {
+                return run_on_gui_thread(
+                    request,
+                    [&, plugin = instance.plugin.get()]() {
                         const bool result = plugin->activate(
                             plugin, request.sample_rate,
                             request.min_frames_count, request.max_frames_count);
@@ -324,20 +325,19 @@ void ClapBridge::run() {
                             .result = result,
                             .updated_audio_buffers_config =
                                 std::move(updated_audio_buffers_config)};
-                    })
-                    .get();
+                    });
             },
             [&](clap::plugin::Deactivate& request)
                 -> clap::plugin::Deactivate::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get()]() {
+                return run_on_gui_thread(
+                    request,
+                    [&, plugin = instance.plugin.get()]() {
                         plugin->deactivate(plugin);
 
                         return Ack{};
-                    })
-                    .get();
+                    });
             },
             [&](const clap::ext::audio_ports::plugin::Count& request)
                 -> clap::ext::audio_ports::plugin::Count::Response {
@@ -394,15 +394,14 @@ void ClapBridge::run() {
                 -> clap::ext::audio_ports_config::plugin::Select::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context(
-                        [&, plugin = instance.plugin.get(),
-                         audio_ports_config =
-                             instance.extensions.audio_ports_config]() {
-                            return audio_ports_config->select(
-                                plugin, request.config_id);
-                        })
-                    .get();
+                return run_on_gui_thread(
+                    request,
+                    [&, plugin = instance.plugin.get(),
+                     audio_ports_config =
+                         instance.extensions.audio_ports_config]() {
+                        return audio_ports_config->select(plugin,
+                                                          request.config_id);
+                    });
             },
             [&](const clap::ext::gui::plugin::IsApiSupported& request)
                 -> clap::ext::gui::plugin::IsApiSupported::Response {
@@ -410,7 +409,8 @@ void ClapBridge::run() {
 
                 // See below and the comment in `host-proxy.cpp` for why this is
                 // sprinkled all over the place
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui]() {
                         // It's a bit unnecessary to bridge the entire
@@ -435,7 +435,8 @@ void ClapBridge::run() {
                 -> clap::ext::gui::plugin::Create::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui]() {
                         // We don't need to do anything here yet. The actual
@@ -456,7 +457,8 @@ void ClapBridge::run() {
                 -> clap::ext::gui::plugin::Destroy::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui,
                      &editor = instance.editor]() {
@@ -481,7 +483,8 @@ void ClapBridge::run() {
                               << std::endl;
                     return false;
                 } else {
-                    return do_mutual_recursion_on_gui_thread(
+                    return run_on_gui_thread(
+                        request,
                         [&, plugin = instance.plugin.get(),
                          gui = instance.extensions.gui]() {
                             return gui->set_scale(plugin, request.scale);
@@ -492,7 +495,8 @@ void ClapBridge::run() {
                 -> clap::ext::gui::plugin::GetSize::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui]() {
                         uint32_t width{};
@@ -508,7 +512,8 @@ void ClapBridge::run() {
                 -> clap::ext::gui::plugin::CanResize::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui]() {
                         return gui->can_resize(plugin);
@@ -518,7 +523,9 @@ void ClapBridge::run() {
                 -> clap::ext::gui::plugin::GetResizeHints::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return do_mutual_recursion_on_gui_thread([&,
+                return run_on_gui_thread(
+                    request,
+                    [&,
                                                           plugin =
                                                               instance.plugin
                                                                   .get(),
@@ -539,7 +546,8 @@ void ClapBridge::run() {
                 -> clap::ext::gui::plugin::AdjustSize::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui]() {
                         uint32_t width = request.width;
@@ -557,7 +565,8 @@ void ClapBridge::run() {
                 -> clap::ext::gui::plugin::SetSize::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui,
                      &editor = instance.editor]() {
@@ -596,7 +605,8 @@ void ClapBridge::run() {
                 //       because Surge XT calls this function immediately when
                 //       inserting, and when the host opens the GUI at the same
                 //       time this would otherwise deadlock
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui,
                      &editor = instance.editor]() {
@@ -641,7 +651,8 @@ void ClapBridge::run() {
                 // We don't need any special handling for our editor window, but
                 // the plugin may use these functions to suspend drawing or stop
                 // other tasks while the window is hdden
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui]() {
                         return gui->show(plugin);
@@ -651,7 +662,8 @@ void ClapBridge::run() {
                 -> clap::ext::gui::plugin::Hide::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return do_mutual_recursion_on_gui_thread(
+                return run_on_gui_thread(
+                    request,
                     [&, plugin = instance.plugin.get(),
                      gui = instance.extensions.gui]() {
                         return gui->hide(plugin);
@@ -807,23 +819,23 @@ void ClapBridge::run() {
                         const auto& [instance, _] =
                             get_instance(request.instance_id);
 
-                        return main_context_
-                            .run_in_context([&, plugin = instance.plugin.get(),
-                                             render =
-                                                 instance.extensions.render]() {
+                        return run_on_gui_thread(
+                            request,
+                            [&, plugin = instance.plugin.get(),
+                             render = instance.extensions.render]() {
                                 return render->has_hard_realtime_requirement(
                                     plugin);
-                            })
-                            .get();
+                            });
                     },
             [&](clap::ext::render::plugin::Set& request)
                 -> clap::ext::render::plugin::Set::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get(),
-                                     render = instance.extensions.render,
-                                     &render_mode = instance.render_mode]() {
+                return run_on_gui_thread(
+                    request,
+                    [&, plugin = instance.plugin.get(),
+                     render = instance.extensions.render,
+                     &render_mode = instance.render_mode]() {
                         if (render->set(plugin, request.mode)) {
                             // This is used later to do offline processing on
                             // the GUI thread
@@ -832,16 +844,16 @@ void ClapBridge::run() {
                         } else {
                             return false;
                         }
-                    })
-                    .get();
+                    });
             },
             [&](clap::ext::state::plugin::Save& request)
                 -> clap::ext::state::plugin::Save::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get(),
-                                     state = instance.extensions.state]() {
+                return run_on_gui_thread(
+                    request,
+                    [&, plugin = instance.plugin.get(),
+                     state = instance.extensions.state]() {
                         clap::stream::Stream stream{};
                         if (state->save(plugin, stream.ostream())) {
                             return clap::ext::state::plugin::SaveResponse{
@@ -850,28 +862,27 @@ void ClapBridge::run() {
                             return clap::ext::state::plugin::SaveResponse{
                                 .result = std::nullopt};
                         }
-                    })
-                    .get();
+                    });
             },
             [&](clap::ext::state::plugin::Load& request)
                 -> clap::ext::state::plugin::Load::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get(),
-                                     state = instance.extensions.state]() {
+                return run_on_gui_thread(
+                    request,
+                    [&, plugin = instance.plugin.get(),
+                     state = instance.extensions.state]() {
                         return state->load(plugin, request.stream.istream());
-                    })
-                    .get();
+                    });
             },
             [&](clap::ext::voice_info::plugin::Get& request)
                 -> clap::ext::voice_info::plugin::Get::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get(),
-                                     voice_info =
-                                         instance.extensions.voice_info]() {
+                return run_on_gui_thread(
+                    request,
+                    [&, plugin = instance.plugin.get(),
+                     voice_info = instance.extensions.voice_info]() {
                         clap_voice_info_t info{};
                         if (voice_info->get(plugin, &info)) {
                             return clap::ext::voice_info::plugin::GetResponse{
@@ -880,8 +891,7 @@ void ClapBridge::run() {
                             return clap::ext::voice_info::plugin::GetResponse{
                                 .result = std::nullopt};
                         }
-                    })
-                    .get();
+                    });
             },
         });
 }
