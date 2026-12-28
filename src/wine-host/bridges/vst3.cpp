@@ -237,6 +237,20 @@ void Vst3Bridge::run() {
                     // This same function is defined in both `IComponent` and
                     // `IEditController`, so the host is calling one or the
                     // other
+                    // HACK: For single component plugins the object implements
+                    //       both, and we can't tell those two calls apart.
+                    //       After restoring the processor's state, REAPER calls
+                    //       `IEditController::setState()` with an empty stream.
+                    //       If we pass that to `IComponent::setState()`, then
+                    //       Kontakt 7 and 8 will discard everything they just
+                    //       loaded. An empty stream can't contain any processor
+                    //       state, so it should be safe to ignore these.
+                    if (instance.interfaces.component &&
+                        instance.interfaces.edit_controller &&
+                        request.state.size() == 0) {
+                        return Steinberg::kResultOk;
+                    }
+
                     if (instance.interfaces.component) {
                         return instance.interfaces.component->setState(
                             &request.state);
@@ -1619,10 +1633,26 @@ std::optional<AudioShmBuffer::Config> Vst3Bridge::setup_shared_audio_buffers(
     // host is going to pass 32-bit or 64-bit audio to the plugin
     const uint32_t buffer_size = current_offset;
 
-    // If this function has been called previously and the size did not change,
+    // If this function has been called previously and the layout did not change,
     // then we should not do any work
+    // NOTE: Only comparing the buffer's size is not enough. The plugin may have
+    //       divided the same total number of channels over a different number of
+    //       busses. Kontakt 7 does this when it restores its state.
+    const auto same_layout = [](const auto& new_offsets,
+                                const auto& old_offsets) {
+        return std::equal(new_offsets.begin(), new_offsets.end(),
+                          old_offsets.begin(), old_offsets.end(),
+                          [](const auto& a, const auto& b) {
+                              return std::equal(a.begin(), a.end(), b.begin(),
+                                                b.end());
+                          });
+    };
     if (instance.process_buffers &&
-        instance.process_buffers->config_.size == buffer_size) {
+        instance.process_buffers->config_.size == buffer_size &&
+        same_layout(input_bus_offsets,
+                    instance.process_buffers->config_.input_offsets) &&
+        same_layout(output_bus_offsets,
+                    instance.process_buffers->config_.output_offsets)) {
         return std::nullopt;
     }
 
