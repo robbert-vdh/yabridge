@@ -237,6 +237,20 @@ void Vst3Bridge::run() {
                     // This same function is defined in both `IComponent` and
                     // `IEditController`, so the host is calling one or the
                     // other
+                    // HACK: For single component plugins the object implements
+                    //       both, and we can't tell those two calls apart.
+                    //       After restoring the processor's state, REAPER calls
+                    //       `IEditController::setState()` with an empty stream.
+                    //       If we pass that to `IComponent::setState()`, then
+                    //       Kontakt 7 and 8 will discard everything they just
+                    //       loaded. An empty stream can't contain any processor
+                    //       state, so it should be safe to ignore these.
+                    if (instance.interfaces.component &&
+                        instance.interfaces.edit_controller &&
+                        request.state.size() == 0) {
+                        return Steinberg::kResultOk;
+                    }
+
                     if (instance.interfaces.component) {
                         return instance.interfaces.component->setState(
                             &request.state);

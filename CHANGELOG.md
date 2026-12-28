@@ -39,6 +39,8 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 - Fixed VST3 plugins potentially crashing the host when they change their audio
   bus layout without changing the total number of channels. This could happen
   with _Kontakt 7_ when loading a project.
+- Fixed _Kontakt 7_ and _Kontakt 8_ losing their state when loading a project in
+  **REAPER**.
 - A couple more VST3 functions are now called from the UI thread. This should
   help with compatibility with plugins using modern VSTGUI versions, such as
   _Serum 2_.
