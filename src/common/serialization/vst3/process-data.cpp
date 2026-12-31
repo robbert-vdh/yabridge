@@ -47,15 +47,29 @@ void YaProcessData::repopulate(const Steinberg::Vst::ProcessData& process_data,
         // object
         for (int channel = 0; channel < inputs_[bus].numChannels; channel++) {
             if (process_data.symbolicSampleSize == Steinberg::Vst::kSample64) {
-                std::copy_n(process_data.inputs[bus].channelBuffers64[channel],
-                            process_data.numSamples,
-                            shared_audio_buffers.input_channel_ptr<double>(
-                                bus, channel));
+                // Hosts may pass null pointers for channels of inactive busses
+                // (e.g. a disabled sidechain), treat those as silence
+                double* target =
+                    shared_audio_buffers.input_channel_ptr<double>(bus, channel);
+                if (process_data.inputs[bus].channelBuffers64 &&
+                    process_data.inputs[bus].channelBuffers64[channel]) {
+                    std::copy_n(process_data.inputs[bus].channelBuffers64[channel],
+                                process_data.numSamples, target);
+                } else {
+                    std::fill_n(target, process_data.numSamples, double{});
+                }
             } else {
-                std::copy_n(process_data.inputs[bus].channelBuffers32[channel],
-                            process_data.numSamples,
-                            shared_audio_buffers.input_channel_ptr<float>(
-                                bus, channel));
+                // Hosts may pass null pointers for channels of inactive busses
+                // (e.g. a disabled sidechain), treat those as silence
+                float* target =
+                    shared_audio_buffers.input_channel_ptr<float>(bus, channel);
+                if (process_data.inputs[bus].channelBuffers32 &&
+                    process_data.inputs[bus].channelBuffers32[channel]) {
+                    std::copy_n(process_data.inputs[bus].channelBuffers32[channel],
+                                process_data.numSamples, target);
+                } else {
+                    std::fill_n(target, process_data.numSamples, float{});
+                }
             }
         }
     }

@@ -30,6 +30,7 @@
 #ifdef WITH_VST3
 #include "bridges/vst3.h"
 #endif
+#include "ole32-fix.h"
 
 static const std::string host_name = "yabridge host version " +
                                      std::string(yabridge_git_version)
@@ -98,6 +99,9 @@ int YABRIDGE_EXPORT
     //       just pray the host does it for them. Examples of this are
     //       PSPaudioware's InfiniStrip and Shattered Glass Audio Code Red Free.
     OleInitialize(nullptr);
+
+    // This needs to be done before any plugins are loaded
+    install_revoke_drag_drop_fix();
 
     // The first argument is either a plugin type or 'group', in which case
     // we'll spawn a plugin group host process. In the past this was a separate

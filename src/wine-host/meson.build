@@ -72,6 +72,7 @@ host_sources = files(
   'bridges/vst2.cpp',
   'editor.cpp',
   'host.cpp',
+  'ole32-fix.cpp',
   'utils.cpp',
   'xdnd-proxy.cpp',
 )
