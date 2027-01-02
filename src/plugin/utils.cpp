@@ -17,7 +17,10 @@
 #include "utils.h"
 
 #include <unistd.h>
+#include <algorithm>
+#include <cctype>
 #include <sstream>
+#include <vector>
 
 // Generated inside of the build directory
 #include <config.h>
@@ -141,11 +144,77 @@ std::string PluginInfo::wine_version() const {
 fs::path find_plugin_library(const fs::path& this_plugin_path,
                              PluginType plugin_type,
                              bool prefer_32bit_vst3) {
-    // TODO: We only consider lower case extensions, and yabridgectl also
-    //       explicitly ignores upper and mixed case versions. Doing a case
-    //       insensitive version of this would involve checking each entry in
-    //       the directory listing. That's possible, but not something we're
-    //       doing right now.
+    // VST2 plugins can have an upper or mixed case `.DLL` extension. The
+    // exact lower case spelling is preferred when both exist so previously
+    // working setups keep loading the same file; yabridgectl warns about and
+    // skips the colliding plugin during sync. Multiple non-lower-case
+    // variants are ambiguous and are reported instead of picking one based
+    // on directory iteration order.
+    const auto ascii_equals_case_insensitive = [](const std::string& a,
+                                                  const std::string& b) {
+        return a.size() == b.size() &&
+               std::equal(a.begin(), a.end(), b.begin(),
+                          [](unsigned char a_char, unsigned char b_char) {
+                              return std::tolower(a_char) ==
+                                     std::tolower(b_char);
+                          });
+    };
+    const auto find_vst2_library =
+        [&ascii_equals_case_insensitive](
+            const fs::path& native_library_path) -> std::optional<fs::path> {
+        fs::path exact_plugin_path(native_library_path);
+        exact_plugin_path.replace_extension(".dll");
+        if (fs::exists(exact_plugin_path)) {
+            // Also resolve symlinks here, to support symlinked .dll files.
+            // This is the default in yabridgectl's centralized mode.
+            return fs::canonical(exact_plugin_path);
+        }
+
+        const fs::path plugin_directory =
+            native_library_path.parent_path().empty()
+                ? fs::path(".")
+                : native_library_path.parent_path();
+        const std::string plugin_stem = native_library_path.stem().string();
+
+        std::vector<fs::path> candidates;
+        std::error_code directory_error;
+        for (const auto& entry :
+             fs::directory_iterator(plugin_directory, directory_error)) {
+            const fs::path candidate = entry.path();
+            std::error_code file_error;
+            if (candidate.stem().string() == plugin_stem &&
+                ascii_equals_case_insensitive(candidate.extension().string(),
+                                              ".dll") &&
+                fs::is_regular_file(candidate, file_error)) {
+                candidates.push_back(candidate);
+            }
+        }
+        if (directory_error || candidates.empty()) {
+            return std::nullopt;
+        }
+
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const fs::path& a, const fs::path& b) {
+                      return a.filename().string() < b.filename().string();
+                  });
+        if (candidates.size() > 1) {
+            std::string candidate_names;
+            for (const fs::path& candidate : candidates) {
+                if (!candidate_names.empty()) {
+                    candidate_names += ", ";
+                }
+                candidate_names += "'" + candidate.string() + "'";
+            }
+            throw std::runtime_error(
+                "Found multiple VST2 plugins that only differ in the casing "
+                "of their .dll extension: " +
+                candidate_names +
+                ". Rename or remove all but one of these files.");
+        }
+
+        return fs::canonical(candidates.front());
+    };
+
     switch (plugin_type) {
         case PluginType::clap: {
             // CLAP uses the same file extension on all platforms, which is kind
@@ -182,22 +251,25 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
                 "a yabridge '.clap' file with the same name.");
         } break;
         case PluginType::vst2: {
-            fs::path plugin_path(this_plugin_path);
-            plugin_path.replace_extension(".dll");
-            if (fs::exists(plugin_path)) {
-                // Also resolve symlinks here, to support symlinked .dll files
-                return fs::canonical(plugin_path);
+            if (const auto plugin_path = find_vst2_library(this_plugin_path)) {
+                return *plugin_path;
             }
 
-            // In case this files does not exist and our `.so` file is a
-            // symlink, we'll also repeat this check after resolving that
+            // In case this file does not exist and our `.so` file is a
+            // symlink, then we'll also repeat this check after resolving that
             // symlink to support links to copies of `libyabridge-vst2.so` as
             // described in issue #3
-            fs::path alternative_plugin_path = fs::canonical(this_plugin_path);
-            alternative_plugin_path.replace_extension(".dll");
-            if (fs::exists(alternative_plugin_path)) {
-                return fs::canonical(alternative_plugin_path);
+            const fs::path alternative_native_library_path =
+                fs::canonical(this_plugin_path);
+            if (alternative_native_library_path != this_plugin_path) {
+                if (const auto plugin_path =
+                        find_vst2_library(alternative_native_library_path)) {
+                    return *plugin_path;
+                }
             }
+
+            fs::path plugin_path(this_plugin_path);
+            plugin_path.replace_extension(".dll");
 
             // This function is used in the constructor's initializer list so we
             // have to throw when the path could not be found

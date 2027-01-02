@@ -530,7 +530,7 @@ pub fn index(directory: &Path, blacklist: &HashSet<&Path>) -> SearchIndex {
         }
 
         match path.extension().and_then(|os| os.to_str()) {
-            Some("dll") => {
+            Some(extension) if extension.eq_ignore_ascii_case("dll") => {
                 let subdirectory = path
                     .parent()
                     .and_then(|p| p.strip_prefix(directory).ok())
@@ -773,5 +773,65 @@ impl SearchIndex {
             skipped_files,
             so_files: self.so_files,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn index_detects_uppercase_dll_extension() {
+        let directory = std::env::temp_dir().join(format!(
+            "yabridgectl-index-uppercase-dll-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+
+        for file_name in ["lower.dll", "upper.DLL", "mixed.DlL", "ignored.txt"] {
+            fs::write(directory.join(file_name), []).unwrap();
+        }
+
+        let search_index = index(&directory, &HashSet::new());
+        let mut indexed_file_names: Vec<String> = search_index
+            .dll_files
+            .iter()
+            .map(|(path, _)| path.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        indexed_file_names.sort();
+
+        fs::remove_dir_all(&directory).unwrap();
+
+        assert_eq!(indexed_file_names, ["lower.dll", "mixed.DlL", "upper.DLL"]);
+    }
+
+    #[test]
+    fn inline_orphans_keep_uppercase_dll_plugin() {
+        let config = Config {
+            vst2_location: crate::config::Vst2InstallationLocation::Inline,
+            ..Config::default()
+        };
+        let search_results = SearchResults {
+            plugins: vec![Plugin::Vst2(Vst2Plugin {
+                path: PathBuf::from("/plugins/Plugin.DLL"),
+                architecture: LibArchitecture::Lib64,
+                subdirectory: None,
+            })],
+            skipped_files: Vec::new(),
+            so_files: vec![
+                NativeFile::Regular(PathBuf::from("/plugins/Plugin.so")),
+                NativeFile::Regular(PathBuf::from("/plugins/Orphan.so")),
+            ],
+        };
+
+        let orphans: Vec<&Path> = search_results
+            .vst2_inline_orphans(&config)
+            .iter()
+            .map(|file| file.path())
+            .collect();
+
+        assert_eq!(orphans, [Path::new("/plugins/Orphan.so")]);
     }
 }

@@ -18,6 +18,9 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- VST2 plugins with an upper or mixed case `.DLL` file extension are now
+  detected by yabridgectl and loaded by yabridge
+  ([#546](https://github.com/robbert-vdh/yabridge/issues/546)).
 - Fixed a compatibility issue with **Wine 9.22** and above that caused mouse
   clicks in plugin GUIs to not register properly. A massive thanks to
   [@rbernon](https://github.com/rbernon),
