@@ -49,7 +49,9 @@ struct PluginInfo {
      * `libyabridge-{clap,vst2,vst3}.so` file and the type of the plugin we're
      * going to load. For VST2 plugins this is a file with the same name but
      * with a
-     * `.dll` file extension instead of `.so`. In case this file does not exist
+     * `.dll` file extension instead of `.so`. The extension may use any
+     * casing, with the exact lower case spelling preferred if multiple
+     * variants exist. In case this file does not exist
      * and the `.so` file is a symlink, we'll also repeat this check for the
      * file it links to. This is to support the workflow described in issue #3
      * where you use symlinks to copies of `libyabridge-vst2.so`.

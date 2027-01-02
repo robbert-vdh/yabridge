@@ -165,6 +165,11 @@ pub fn show_status(config: &Config) -> Result<()> {
         }
     }
 
+    let collision_losers = vst2_collision_losers(
+        results.values().map(|result| result.plugins.as_slice()),
+        config,
+    );
+
     for (path, search_results) in results {
         // Always print these paths with trailing slashes for consistency's sake because paths can
         // be added both with and without a trailing slash
@@ -198,6 +203,18 @@ pub fn show_status(config: &Config) -> Result<()> {
                 Some(NativeFile::Symlink(_)) => "symlink".yellow(),
                 Some(NativeFile::Directory(_)) => "invalid".red(),
                 None => "not yet synced".into(),
+            };
+            let skipped = match plugin {
+                Plugin::Vst2(vst2_plugin) => collision_losers.contains_key(&(
+                    vst2_plugin.path.clone(),
+                    vst2_native_target(vst2_plugin, config),
+                )),
+                _ => false,
+            };
+            let status_str = if skipped {
+                "skipped, name collision".yellow()
+            } else {
+                status_str
             };
 
             println!(
@@ -264,6 +281,104 @@ pub struct SyncOptions {
     pub no_verify: bool,
     pub prune: bool,
     pub verbose: bool,
+}
+
+/// Return the native `.so` target used for a VST2 plugin in the configured
+/// installation location mode.
+fn vst2_native_target(plugin: &Vst2Plugin, config: &Config) -> PathBuf {
+    match config.vst2_location {
+        Vst2InstallationLocation::Centralized => plugin.centralized_native_target(),
+        Vst2InstallationLocation::Inline => plugin.inline_native_target(),
+    }
+}
+
+/// Find VST2 plugins that would use the same native `.so` file because their
+/// file names only differ in casing, across all search directories at once. The
+/// exact lower case `.dll` extension wins to preserve previously working setups.
+/// Otherwise the first plugin in search directory order wins. Duplicates with
+/// identical file names are left to the existing duplicate handling. The result
+/// maps `(skipped plugin, native target)` to the winning plugin.
+fn vst2_collision_losers<'a>(
+    search_directories: impl IntoIterator<Item = &'a [Plugin]>,
+    config: &Config,
+) -> HashMap<(PathBuf, PathBuf), PathBuf> {
+    let mut plugins_by_target: HashMap<PathBuf, Vec<&Vst2Plugin>> = HashMap::new();
+    for plugins in search_directories {
+        let mut vst2_plugins: Vec<&Vst2Plugin> = plugins
+            .iter()
+            .filter_map(|plugin| match plugin {
+                Plugin::Vst2(vst2_plugin) => Some(vst2_plugin),
+                _ => None,
+            })
+            .collect();
+        vst2_plugins.sort_by(|a, b| a.path.cmp(&b.path));
+
+        for plugin in vst2_plugins {
+            plugins_by_target
+                .entry(util::normalize_path(&vst2_native_target(plugin, config)))
+                .or_default()
+                .push(plugin);
+        }
+    }
+
+    let mut losers = HashMap::new();
+    for plugins in plugins_by_target.values() {
+        // `min_by_key()` returns the first of equally ranked elements
+        let winner = plugins
+            .iter()
+            .min_by_key(|plugin| plugin.path.extension() != Some("dll".as_ref()))
+            .expect("Every target has at least one plugin");
+        for plugin in plugins {
+            if plugin.path.file_name() != winner.path.file_name() {
+                losers.insert(
+                    (plugin.path.clone(), vst2_native_target(plugin, config)),
+                    winner.path.clone(),
+                );
+            }
+        }
+    }
+
+    losers
+}
+
+/// Remove symlinks in the centralized VST2 directory that only differ in casing
+/// from the one we're about to create. They share the same `.so` file, and
+/// yabridge would prefer a leftover `.dll` symlink over the new one.
+fn remove_conflicting_vst2_symlinks(windows_target: &Path) -> Result<()> {
+    let (Some(directory), Some(stem)) = (windows_target.parent(), windows_target.file_stem())
+    else {
+        return Ok(());
+    };
+    if !directory.exists() {
+        return Ok(());
+    }
+
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.file_name() != windows_target.file_name()
+            && path.file_stem() == Some(stem)
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
+            && path.symlink_metadata()?.file_type().is_symlink()
+        {
+            fs::remove_file(&path)
+                .with_context(|| format!("Could not remove '{}'", path.display()))?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether a file in the centralized VST2 directory is managed by yabridgectl
+/// and should therefore be considered when detecting orphan files. The Windows
+/// plugin symlink keeps its original extension casing.
+fn is_centralized_vst2_file(path: &Path) -> bool {
+    !path.is_dir()
+        && path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dll") || extension == "so")
 }
 
 /// Set up yabridge for all Windows VST2 plugins in the plugin directories. Will also remove orphan
@@ -373,6 +488,11 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     let mut known_centralized_vst3_files: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
     // Similar for CLAP, but since CLAP doesn't use bundles this works the same way as with VST2.
     let mut known_centralized_clap_files: HashSet<PathBuf> = HashSet::new();
+    // VST2 plugins that are skipped because another plugin uses the same `.so` file
+    let collision_losers = vst2_collision_losers(
+        results.values().map(|result| result.plugins.as_slice()),
+        config,
+    );
     for (path, search_results) in results {
         // Orphan files in the centralized directories need to be detected separately
         orphan_files.extend(
@@ -390,6 +510,27 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
         }
 
         for plugin in search_results.plugins {
+            if let Plugin::Vst2(vst2_plugin) = &plugin {
+                let native_target = vst2_native_target(vst2_plugin, config);
+                let key = (vst2_plugin.path.clone(), native_target);
+                if let Some(winner) = collision_losers.get(&key) {
+                    eprintln!(
+                        "{}",
+                        util::wrap(&format!(
+                            "{}: '{}' would use the same native plugin file '{}' as '{}', \
+                             skipping it. Rename or remove one of these plugins if this is \
+                             not intentional\n",
+                            "WARNING".red(),
+                            key.0.display(),
+                            key.1.display(),
+                            winner.display(),
+                        ))
+                    );
+
+                    continue;
+                }
+            }
+
             // If verbose mode is enabled we'll print the path to the plugin after setting it up
             let plugin_path: PathBuf = match plugin {
                 // VST2 plugins can be set up in either `~/.vst/yabridge` or inline with the
@@ -426,6 +567,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                             // `~/.vst/yabridge`, and then we'll symlink the Windows VST2 plugin
                             // `.dll` file right next to it
                             util::create_dir_all(target_native_plugin_path.parent().unwrap())?;
+                            remove_conflicting_vst2_symlinks(&target_windows_plugin_path)?;
                             if install_file(
                                 options.force,
                                 InstallationMethod::Copy,
@@ -697,7 +839,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                 Err(err) => err.path()?.to_owned(),
             };
 
-            if !path.is_dir() && matches!(path.extension()?.to_str()?, "dll" | "so") {
+            if is_centralized_vst2_file(&path) {
                 Some(path)
             } else {
                 None
@@ -915,4 +1057,126 @@ fn install_file(
     }
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::LibArchitecture;
+
+    fn vst2_plugin(path: &str) -> Plugin {
+        Plugin::Vst2(Vst2Plugin {
+            path: PathBuf::from(path),
+            architecture: LibArchitecture::Lib64,
+            subdirectory: None,
+        })
+    }
+
+    fn inline_config() -> Config {
+        Config {
+            vst2_location: Vst2InstallationLocation::Inline,
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn lowercase_dll_wins_across_search_directories() {
+        let config = Config::default();
+        let first = [vst2_plugin("/a/Plugin.DLL")];
+        let second = [vst2_plugin("/b/Plugin.dll")];
+        let third = [vst2_plugin("/c/Plugin.dll")];
+
+        let losers = vst2_collision_losers(
+            [first.as_slice(), second.as_slice(), third.as_slice()],
+            &config,
+        );
+
+        // `/c/Plugin.dll` is an ordinary duplicate and is not reported here
+        assert_eq!(losers.len(), 1);
+        assert_eq!(
+            losers.values().next(),
+            Some(&PathBuf::from("/b/Plugin.dll"))
+        );
+        assert_eq!(
+            losers.keys().next().map(|(path, _)| path.as_path()),
+            Some(Path::new("/a/Plugin.DLL"))
+        );
+
+        // The exact lower case extension also wins when the variant is in
+        // the last searched directory instead of the first one
+        let losers = vst2_collision_losers(
+            [second.as_slice(), third.as_slice(), first.as_slice()],
+            &config,
+        );
+
+        assert_eq!(losers.len(), 1);
+        assert_eq!(
+            losers.keys().next().map(|(path, _)| path.as_path()),
+            Some(Path::new("/a/Plugin.DLL"))
+        );
+    }
+
+    #[test]
+    fn lowercase_dll_wins_in_the_same_directory() {
+        let plugins = [
+            vst2_plugin("/plugins/Plugin.DLL"),
+            vst2_plugin("/plugins/Plugin.dll"),
+            vst2_plugin("/plugins/Other.DLL"),
+        ];
+
+        let losers = vst2_collision_losers([plugins.as_slice()], &inline_config());
+
+        assert_eq!(losers.len(), 1);
+        assert_eq!(
+            losers.values().next(),
+            Some(&PathBuf::from("/plugins/Plugin.dll"))
+        );
+    }
+
+    #[test]
+    fn conflicting_symlinks_are_removed() {
+        let directory = std::env::temp_dir().join(format!(
+            "yabridgectl-conflicting-symlink-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        std::os::unix::fs::symlink("/nowhere", directory.join("Plugin.dll")).unwrap();
+        std::os::unix::fs::symlink("/nowhere", directory.join("Other.dll")).unwrap();
+        fs::write(directory.join("Plugin.Dll"), []).unwrap();
+
+        remove_conflicting_vst2_symlinks(&directory.join("Plugin.DLL")).unwrap();
+
+        assert!(directory.join("Plugin.dll").symlink_metadata().is_err());
+        assert!(directory.join("Other.dll").symlink_metadata().is_ok());
+        // Regular files are never removed
+        assert!(directory.join("Plugin.Dll").exists());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn centralized_orphan_detection_includes_uppercase_dll() {
+        let directory = std::env::temp_dir().join(format!(
+            "yabridgectl-centralized-orphan-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+
+        for file_name in ["Plugin.DLL", "Plugin.so", "notes.txt"] {
+            fs::write(directory.join(file_name), []).unwrap();
+        }
+
+        let mut detected: Vec<String> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| is_centralized_vst2_file(path))
+            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        detected.sort();
+
+        fs::remove_dir_all(&directory).unwrap();
+
+        assert_eq!(detected, ["Plugin.DLL", "Plugin.so"]);
+    }
 }
